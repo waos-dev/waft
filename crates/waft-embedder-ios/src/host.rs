@@ -40,7 +40,8 @@ use crate::platform::IosPlatform;
 use crate::scene_sessions;
 use crate::view::{Arrived, IosView};
 use crate::view_requests::{Arrival, Carried, session_info};
-use crate::views::{IMPLICIT_VIEW, Views};
+use crate::view_session::ViewSession;
+use crate::views::Views;
 
 /// Ticks in a row with nothing to draw and nobody waiting before the display link is paused, so an
 /// idle app takes no wakes.
@@ -187,7 +188,12 @@ impl<C: EmbedderClient> Host<C> {
             &gpu,
             Rc::clone(&display_link),
         ));
-        views.add(IosView::new(views.take_id(), &gpu, Arrived::default()));
+        views.add(IosView::new(
+            views.take_id(),
+            &gpu,
+            Arrived::default(),
+            ViewSession::main_window(),
+        ));
         crate::keyboard_notices::observe(main_thread);
         let client = start(Rc::clone(&platform) as PlatformRef);
         Host {
@@ -203,9 +209,9 @@ impl<C: EmbedderClient> Host<C> {
     }
 
     /// A scene connected to `session`, carrying `activity` and `kept`: it shows the view that
-    /// session had, or the view it arrives for, in a window of its own. The session of every view
-    /// but the implicit view keeps its initial data, for the window iPadOS restores at a later
-    /// launch.
+    /// session has, or the view it arrives for, in a window of its own. A view made for it is
+    /// whole, its session its own and its scene connected, before the client hears of it, so the
+    /// app may close the window or bring it forward as it hears.
     fn scene_connected(
         &mut self,
         scene: &UIWindowScene,
@@ -213,31 +219,41 @@ impl<C: EmbedderClient> Host<C> {
         activity: &Carried,
         kept: &Carried,
     ) {
-        let view = match self.views.of_session(&session) {
-            Some(view) => view,
+        let (view, made) = match self.views.of_session(&session) {
+            Some(view) => (view, false),
             None => {
                 let arrival = self.platform.view_requests().arrival(activity, kept);
-                self.view_arriving(arrival)
+                self.view_arriving(arrival, scene, session.clone())
             }
         };
-        if view.id() != IMPLICIT_VIEW {
-            let carried = session_info(view.initial_data().as_deref());
-            scene_sessions::keep_in_session(&scene.session(), &carried);
-        }
-        view.attach(scene, session.clone());
+        view.connect(scene);
         self.scenes.set(&session, SceneState::Background);
         self.read_settings();
-        self.sync_metrics(&view);
+        if made {
+            view.refresh_metrics();
+            self.client.view_added(view.id());
+        } else {
+            self.sync_metrics(&view);
+        }
         self.client.window_changed(view.id());
     }
 
-    /// The view a scene that connects as `arrival` shows: the implicit view, for the app's main
-    /// window while no scene shows it, or a view of its own, which the client hears of, the
-    /// request's or one the platform gave.
-    fn view_arriving(&mut self, arrival: Arrival) -> Rc<IosView> {
+    /// The view a scene of `session` that connects as `arrival` shows, and whether it was made
+    /// now: the implicit view, for the app's main window while no scene shows it, or a view of its
+    /// own made with `session`, the request's or one the platform gave, whose session keeps its
+    /// initial data for the window iPadOS restores at a later launch.
+    fn view_arriving(
+        &mut self,
+        arrival: Arrival,
+        scene: &UIWindowScene,
+        session: String,
+    ) -> (Rc<IosView>, bool) {
         let arrived = match arrival {
             Arrival::Main => match self.views.without_a_scene() {
-                Some(view) => return view,
+                Some(view) => {
+                    view.show_main_window_in(session);
+                    return (view, false);
+                }
                 None => Arrived::default(),
             },
             Arrival::Requested {
@@ -254,10 +270,16 @@ impl<C: EmbedderClient> Host<C> {
                 ..Arrived::default()
             },
         };
-        let view = IosView::new(self.views.take_id(), &self.gpu, arrived);
+        let carried = session_info(arrived.initial_data.as_deref());
+        scene_sessions::keep_in_session(&scene.session(), &carried);
+        let view = IosView::new(
+            self.views.take_id(),
+            &self.gpu,
+            arrived,
+            ViewSession::Own(session),
+        );
         self.views.add(Rc::clone(&view));
-        self.client.view_added(view.id());
-        view
+        (view, true)
     }
 
     /// UIKit made no scene for `request`: it waits no more, and the client hears why.
@@ -271,7 +293,7 @@ impl<C: EmbedderClient> Host<C> {
     /// scene UIKit may connect again by the same session, and draws nothing meanwhile.
     fn scene_disconnected(&mut self, session: &str) {
         if let Some(view) = self.views.of_session(session) {
-            view.detach();
+            view.disconnect();
             self.client.window_changed(view.id());
         }
         self.scenes.remove(session);
@@ -320,18 +342,16 @@ impl<C: EmbedderClient> Host<C> {
 
     /// The user closed these sessions' scenes for good: their views go, but the implicit view,
     /// which the app was given at launch and never hears removed, as in Flutter; it waits for the
-    /// next scene that connects.
+    /// next scene that connects as the main window.
     fn sessions_discarded(&mut self, sessions: &[String]) {
         for session in sessions {
             let Some(view) = self.views.of_session(session) else {
                 continue;
             };
-            if view.id() == IMPLICIT_VIEW {
-                view.forget_session();
-                continue;
+            if view.closed_for_good() {
+                self.views.remove(view.id());
+                self.client.view_removed(view.id());
             }
-            self.views.remove(view.id());
-            self.client.view_removed(view.id());
         }
     }
 

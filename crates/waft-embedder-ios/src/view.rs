@@ -40,6 +40,7 @@ use crate::scene_window::SceneWindow;
 use crate::text_input::IosTextInput;
 use crate::ui_view::WaftView;
 use crate::view_controller::WaftViewController;
+use crate::view_session::ViewSession;
 
 /// The one screen an iPhone's scenes are on.
 pub(crate) const SCREEN: ScreenId = ScreenId(0);
@@ -60,8 +61,8 @@ pub(crate) struct IosView {
     initial_data: Option<String>,
     /// The window the app manages, on an iPad that has more than one.
     window: Rc<SceneWindow>,
-    /// The persistent identifier of the session whose scene shows the view, once one has.
-    session: RefCell<Option<String>>,
+    /// The session whose scenes show the view (`view_session.rs`).
+    session: ViewSession,
     /// The scene and what shows the view in it, while the scene is connected.
     connected: RefCell<Option<ConnectedScene>>,
     /// What UIKit says the scene is in; in the background until it says otherwise.
@@ -89,16 +90,21 @@ struct ConnectedScene {
 }
 
 impl IosView {
-    /// The view numbered `id`, which `arrived` for, drawing on `gpu`'s device, in no scene yet: it
-    /// has no size until a scene shows it, as Flutter's implicit view has empty metrics until its
-    /// window reports them.
-    pub(crate) fn new(id: ViewId, gpu: &Gpu, arrived: Arrived) -> Rc<IosView> {
+    /// The view numbered `id`, which `arrived` for, shown by `session`'s scenes, drawing on `gpu`'s
+    /// device, its scene not yet connected: it has no size until one is, as Flutter's implicit view
+    /// has empty metrics until its window reports them.
+    pub(crate) fn new(
+        id: ViewId,
+        gpu: &Gpu,
+        arrived: Arrived,
+        session: ViewSession,
+    ) -> Rc<IosView> {
         Rc::new_cyclic(|view| IosView {
             id,
             request: arrived.request,
             initial_data: arrived.initial_data,
             window: Rc::new(SceneWindow::new(view.clone(), arrived.title)),
-            session: RefCell::new(None),
+            session,
             connected: RefCell::new(None),
             state: Cell::new(SceneState::Background),
             keyboard_inset: Cell::new(0.0),
@@ -110,25 +116,32 @@ impl IosView {
         })
     }
 
-    /// The session whose scene showed the view, once one has.
+    /// The session whose scenes show the view: its own, or the main window's while a scene shows
+    /// it.
     pub(crate) fn session(&self) -> Option<String> {
-        self.session.borrow().clone()
+        self.session.current()
     }
 
-    /// The view's session was closed for good: the next scene that connects shows it.
-    pub(crate) fn forget_session(&self) {
-        *self.session.borrow_mut() = None;
+    /// The view is the app's main window, shown by `session`'s scenes from now on.
+    pub(crate) fn show_main_window_in(&self, session: String) {
+        self.session.show_main_window_in(session);
     }
 
-    /// `scene`, connected to `session`, shows the view from now on, in a window of its own whose
-    /// root view controller shows the view's `UIView`, which takes the hardware keyboard's presses.
-    pub(crate) fn attach(&self, scene: &UIWindowScene, session: String) {
+    /// The view's session was closed for good: whether the view goes with it, as a window of its
+    /// own does, where the main window waits for the next scene that connects as it.
+    pub(crate) fn closed_for_good(&self) -> bool {
+        self.session.closed_for_good()
+    }
+
+    /// `scene`, of the view's session, connected: it shows the view from now on, in a window of
+    /// its own whose root view controller shows the view's `UIView`, which takes the hardware
+    /// keyboard's presses.
+    pub(crate) fn connect(&self, scene: &UIWindowScene) {
         let main_thread = scene.mtm();
         let view = WaftView::new(main_thread, self.id);
         let controller = WaftViewController::new(main_thread, self.id, &view);
         let window = UIWindow::initWithWindowScene(main_thread.alloc(), scene);
         window.setRootViewController(Some(&controller));
-        *self.session.borrow_mut() = Some(session);
         *self.connected.borrow_mut() = Some(ConnectedScene {
             scene: scene.retain(),
             window: window.clone(),
@@ -153,7 +166,7 @@ impl IosView {
 
     /// The scene disconnected: its window goes, and what the picture was drawn into with it, and
     /// the view keeps its last picture, owed to the scene that connects again.
-    pub(crate) fn detach(&self) {
+    pub(crate) fn disconnect(&self) {
         self.text_input.detach();
         if let Some(gone) = self.connected.borrow_mut().take() {
             gone.window.setHidden(true);

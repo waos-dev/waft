@@ -28,9 +28,6 @@ use waft_embedder::{View, ViewId};
 
 use crate::view::IosView;
 
-/// Flutter's implicit view's id, the view the app has from launch: the first view numbered.
-pub(crate) const IMPLICIT_VIEW: ViewId = ViewId(0);
-
 /// Every view the app has, in the order they came, and those that asked for a frame.
 #[derive(Default)]
 pub(crate) struct Views {

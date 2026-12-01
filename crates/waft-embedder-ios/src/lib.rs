@@ -39,6 +39,8 @@ mod lifecycle;
 mod metrics;
 #[cfg(any(target_os = "ios", test))]
 mod view_requests;
+#[cfg(any(target_os = "ios", test))]
+mod view_session;
 
 #[cfg(target_os = "ios")]
 mod app_delegate;
