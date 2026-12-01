@@ -1,10 +1,15 @@
 //! Flutter counterpart: `rendering/object.dart` (`PipelineOwner`).
 //!
 //! Semantics callbacks and the semantics half of [`PipelineManifold`] wait.
+//!
+//! The invariant a later editor could break: the lists of render objects waiting for a pass
+//! retain them, as Dart's lists do. A render object disposed while it waits for a pass, as one
+//! removed from a view held out of the frames, stays alive until that pass, which skips it by
+//! Flutter's own filter: it is no longer this owner's.
 
 use std::rc::Rc;
 
-use waft_foundation::{App, Handle, Listener, ValueChanged};
+use waft_foundation::{App, Handle, Listener, Retained, ValueChanged};
 
 use crate::layer::ErasedLayer;
 use crate::object::AnyRenderObject;
@@ -68,14 +73,18 @@ pub struct PipelineOwner {
     on_flushed_paint: Option<FlushedPaintCallback>,
     manifold: Option<Rc<dyn PipelineManifold>>,
     root_node: Option<AnyRenderObject>,
-    nodes_needing_layout: Vec<AnyRenderObject>,
-    nodes_needing_compositing_bits_update: Vec<AnyRenderObject>,
+    /// The relayout boundaries to lay out at the next layout pass, each retained until that pass.
+    nodes_needing_layout: Vec<Retained<AnyRenderObject>>,
+    /// The render objects whose compositing bits to update at the next pass, each retained until
+    /// that pass.
+    nodes_needing_compositing_bits_update: Vec<Retained<AnyRenderObject>>,
     should_merge_dirty_nodes: bool,
     /// Dart's `_debugAllowMutationsToDirtySubtrees`.
     debug_allow_mutations_to_dirty_subtrees: bool,
     debug_doing_layout: bool,
     debug_doing_child_layout: bool,
-    nodes_needing_paint: Vec<AnyRenderObject>,
+    /// The repaint boundaries to paint at the next paint pass, each retained until that pass.
+    nodes_needing_paint: Vec<Retained<AnyRenderObject>>,
     debug_doing_paint: bool,
     children: Vec<Ref<PipelineOwner>>,
     debug_parent: Option<Handle<PipelineOwner>>,
@@ -145,7 +154,7 @@ impl PipelineOwner {
     /// Relayout boundaries which need to be laid out in the next
     /// [`flush_layout`](Self::flush_layout) pass.
     pub fn nodes_needing_layout(self: Handle<Self>, app: &App) -> Vec<AnyRenderObject> {
-        app.get(self).nodes_needing_layout.clone()
+        handles(&app.get(self).nodes_needing_layout)
     }
 
     pub(crate) fn add_node_needing_layout(
@@ -153,7 +162,8 @@ impl PipelineOwner {
         app: &mut App,
         node: AnyRenderObject,
     ) {
-        app.get_mut(self).nodes_needing_layout.push(node);
+        let retained = Retained::keep(app, node);
+        app.get_mut(self).nodes_needing_layout.push(retained);
     }
 
     pub(crate) fn add_node_needing_compositing_bits_update(
@@ -161,9 +171,10 @@ impl PipelineOwner {
         app: &mut App,
         node: AnyRenderObject,
     ) {
+        let retained = Retained::keep(app, node);
         app.get_mut(self)
             .nodes_needing_compositing_bits_update
-            .push(node);
+            .push(retained);
     }
 
     pub(crate) fn remove_node_needing_paint(
@@ -226,7 +237,7 @@ impl PipelineOwner {
                         break;
                     }
                 }
-                let node = dirty_nodes[i];
+                let node = dirty_nodes[i].handle();
                 if node.needs_layout(app) && node.owner(app) == Some(self) {
                     node.layout_without_resize(app);
                 }
@@ -265,7 +276,7 @@ impl PipelineOwner {
         let mut dirty_nodes =
             std::mem::take(&mut app.get_mut(self).nodes_needing_compositing_bits_update);
         dirty_nodes.sort_by_key(|node| node.depth(app));
-        for node in dirty_nodes {
+        for node in dirty_nodes.iter().map(Retained::handle) {
             if node.needs_compositing_bits_update(app) && node.owner(app) == Some(self) {
                 node.update_compositing_bits(app);
             }
@@ -290,11 +301,12 @@ impl PipelineOwner {
     /// Nodes with a dirty layer or paint state, to be updated in the next
     /// [`flush_paint`](Self::flush_paint) pass.
     pub fn nodes_needing_paint(self: Handle<Self>, app: &App) -> Vec<AnyRenderObject> {
-        app.get(self).nodes_needing_paint.clone()
+        handles(&app.get(self).nodes_needing_paint)
     }
 
     pub(crate) fn add_node_needing_paint(self: Handle<Self>, app: &mut App, node: AnyRenderObject) {
-        app.get_mut(self).nodes_needing_paint.push(node);
+        let retained = Retained::keep(app, node);
+        app.get_mut(self).nodes_needing_paint.push(retained);
     }
 
     /// Whether this pipeline is currently in the paint phase.
@@ -362,11 +374,13 @@ impl PipelineOwner {
         let mut dirty_nodes = std::mem::take(&mut app.get_mut(self).nodes_needing_paint);
         let is_dirty = !dirty_nodes.is_empty();
         dirty_nodes.sort_by_key(|node| std::cmp::Reverse(node.depth(app)));
-        for node in dirty_nodes {
-            debug_assert!(node.layer(app).is_some() || !cfg!(debug_assertions));
+        for node in dirty_nodes.iter().map(Retained::handle) {
             if (node.needs_paint(app) || node.needs_composited_layer_update(app))
                 && node.owner(app) == Some(self)
             {
+                // Flutter asserts this of every listed node, which in Flutter is never disposed
+                // before the pass; here a listed node may be, its layer gone, and is skipped above.
+                debug_assert!(node.layer(app).is_some());
                 if node
                     .layer(app)
                     .is_some_and(|layer| layer.as_layer().attached(app))
@@ -477,22 +491,29 @@ impl PipelineOwner {
     }
 }
 
+/// The render objects `retained` holds, as the bare handles a caller reads them by.
+fn handles(retained: &[Retained<AnyRenderObject>]) -> Vec<AnyRenderObject> {
+    retained.iter().map(Retained::handle).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
-    use waft_embedder::Size;
+    use waft_embedder::{Offset, Size};
     use waft_foundation::{App, AppCell};
 
     use super::*;
     use crate::box_::{RenderBox, RenderBoxData};
+    use crate::layer::{ContainerLayer, OffsetLayer};
     use crate::object::{RenderHandle, RenderObject, RenderObjectData};
 
     struct TestLeaf {
         render_object: RenderObjectData,
         render_box: RenderBoxData,
         on_layout: Option<Rc<dyn Fn()>>,
+        repaint_boundary: bool,
     }
 
     impl RenderObject for TestLeaf {
@@ -510,6 +531,10 @@ mod tests {
                 .unwrap_or(Size::ZERO);
             self.set_size(app, size);
         }
+
+        fn is_repaint_boundary(self: RenderHandle<Self>, app: &App) -> bool {
+            self.get(app).repaint_boundary
+        }
     }
 
     impl RenderBox for TestLeaf {
@@ -521,6 +546,7 @@ mod tests {
             render_object: RenderObjectData::new(),
             render_box: RenderBoxData::new(),
             on_layout,
+            repaint_boundary: false,
         }
     }
 
@@ -557,6 +583,59 @@ mod tests {
         root.adopt_child(&mut app, child);
         root.flush_layout(&mut app);
         assert_eq!(*log.borrow(), ["layout parent", "layout child"]);
+    }
+
+    /// A render object disposed while it waits for a pass, as one removed from a view held out of
+    /// the frames: the pass skips it, as no longer this owner's, and it is freed at the checkpoint
+    /// after. For each list on its own, since a render object in one list stays alive through the
+    /// other lists' passes. Flutter has no such test: there a render object in these lists cannot
+    /// be freed before the pass.
+    #[test]
+    fn a_render_object_disposed_while_it_waits_for_a_pass_is_skipped_then_freed() {
+        type Wait = fn(&mut App, AnyRenderObject);
+        type Pass = fn(Handle<PipelineOwner>, &mut App);
+        let lists: [(&str, Wait, Pass); 3] = [
+            (
+                "layout",
+                |app, node| node.schedule_initial_layout(app),
+                PipelineOwner::flush_layout,
+            ),
+            (
+                "compositing bits",
+                |app, node| node.mark_needs_compositing_bits_update(app),
+                PipelineOwner::flush_compositing_bits,
+            ),
+            (
+                "paint",
+                |app, node| {
+                    let root_layer = OffsetLayer::new(app, Offset::ZERO);
+                    root_layer.as_layer().attach(app, node.id());
+                    node.schedule_initial_paint(app, root_layer.as_container_layer());
+                },
+                PipelineOwner::flush_paint,
+            ),
+        ];
+        for (list, wait, pass) in lists {
+            let cell = AppCell::new();
+            let mut app = cell.borrow_mut();
+            let owner = PipelineOwner::new(&mut app, None, None);
+            let boundary = TestLeaf {
+                repaint_boundary: true,
+                ..leaf(None)
+            };
+            let node = RenderHandle::new_box(&mut app, boundary).as_object();
+            owner.set_root_node(&mut app, Some(node));
+            wait(&mut app, node);
+            owner.set_root_node(&mut app, None);
+            node.dispose(&mut app);
+            drop(app);
+            cell.checkpoint();
+
+            pass(owner.handle(), &mut cell.borrow_mut());
+            cell.checkpoint();
+
+            assert!(!cell.borrow().contains(node), "freed after the {list} pass");
+        }
     }
 
     #[test]

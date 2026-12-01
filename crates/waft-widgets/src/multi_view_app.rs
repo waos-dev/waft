@@ -203,7 +203,8 @@ mod tests {
     use std::time::Duration;
 
     use waft_embedder::{
-        Compositor, EmbedderClient, Platform as _, View as _, ViewId, ViewMetrics, WindowConfig,
+        Compositor, EmbedderClient, Frame, Platform as _, View as _, ViewId, ViewMetrics,
+        WindowConfig,
     };
     use waft_test::{
         MockCompositor, TestPlatform, TestView, TestViewHost, TestWindow, TestWindows,
@@ -212,7 +213,11 @@ mod tests {
     use super::*;
     use crate::test_harness::Quits;
     use crate::testing::WidgetTester;
-    use crate::{AppLifecycleListener, SizedBox, run_app, run_app_with};
+    use crate::{
+        AppLifecycleListener, Color, ColoredBox, RepaintBoundary, SizedBox, ValueListenableBuilder,
+        run_app, run_app_with,
+    };
+    use waft_foundation::{Ref, ValueListenable, ValueNotifier};
 
     struct Harness {
         tester: WidgetTester,
@@ -539,6 +544,74 @@ mod tests {
         let presented = given.presented();
         tester.pump_by(Duration::from_millis(16));
         assert_eq!(given.presented(), presented, "not drawn once taken back");
+    }
+
+    /// The content every view shows: `step`'s color, in a repaint boundary while `boxed` says so
+    /// of the view and the step.
+    fn colored_by_step(
+        step: &Ref<ValueNotifier<u32>>,
+        boxed: impl Fn(ViewId, u32) -> bool + 'static,
+    ) -> WidgetRef {
+        let step: Rc<dyn ValueListenable<u32>> = Rc::new(step.clone());
+        let boxed = Rc::new(boxed);
+        MultiViewApp::new(move |_app, view| {
+            let (view, boxed) = (view.id(), Rc::clone(&boxed));
+            Some(
+                ValueListenableBuilder::new(Rc::clone(&step), move |_app, _context, step, _| {
+                    let color = ColoredBox::new(Color::new(0xFF00_0000 | *step));
+                    if boxed(view, *step) {
+                        RepaintBoundary::new().child(color).into_widget()
+                    } else {
+                        color.into_widget()
+                    }
+                })
+                .into_widget(),
+            )
+        })
+        .into_widget()
+    }
+
+    /// Runs a frame of `views` alone, as a host does while the app's other views are out of
+    /// sight, which holds their requests for frames until they are back in it.
+    fn frame_of(tester: &mut WidgetTester, views: &[ViewId]) {
+        tester.platform().take_frame_requests();
+        let elapsed = tester.platform().elapsed();
+        tester.shell().frame(
+            views,
+            Frame {
+                elapsed,
+                vsync: None,
+            },
+        );
+    }
+
+    /// A repaint boundary waiting for paint in a view held out of the frames, as a host holds a
+    /// window hidden behind another, and removed from the view before its next frame: the frame
+    /// the view comes back in paints it whole. The case that reaches the pipeline owner's rule
+    /// through the widgets: only a view's own frames paint its owner's list, while the frames of
+    /// the others free what the build removed.
+    #[test]
+    fn a_repaint_boundary_removed_while_its_view_is_held_out_of_frames_leaves_the_view_whole() {
+        let (shown, held) = (view(1), view(2));
+        let mut h = harness(&[Rc::clone(&shown), Rc::clone(&held)]);
+        let step = h.tester.update(|app| app.create(ValueNotifier::new(0u32)));
+        mount(
+            &mut h.tester,
+            colored_by_step(&step, |view, step| view == ViewId(2) && step < 2),
+        );
+        let held_frames = held.presented();
+        for next in [1, 2] {
+            h.tester.update(|app| step.set_value(app, next));
+            frame_of(&mut h.tester, &[ViewId(1)]);
+        }
+
+        frame_of(&mut h.tester, &[ViewId(1), ViewId(2)]);
+
+        assert_eq!(
+            held.presented(),
+            held_frames + 1,
+            "painted once back in the frames"
+        );
     }
 
     #[test]
