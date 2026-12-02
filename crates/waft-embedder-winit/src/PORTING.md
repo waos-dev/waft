@@ -64,15 +64,19 @@ Embedder implementation references: Flutter's C++ engine under `flutter/engine/s
   Reason: platform — the display links and the main queue run in every mode of the run loop, while a turn of the main loop waits for winit, which calls the embedder nothing while AppKit runs a loop of its own inside one of winit's calls.
   Affect: a producer is served at the tick itself, also while the main loop is held up.
 
-## screens.rs / os/macos/screens.rs
+## screens.rs / os/macos/screens.rs / os/windows/screens.rs
 
 - Change: on macOS a screen's refresh rate is its `NSScreen.maximumFramesPerSecond`, where Flutter's macOS embedder rounds the nominal rate of a display link it makes for the screen.
   Reason: platform — `NSScreen` answers the rate itself from macOS 12, with no display link to make.
   Affect: a screen that varies its rate reports the fastest, and before macOS 12 a screen reports none.
 
-- Change: on Windows and Linux the screens are winit's monitors, listed through the app's first window, numbered in the order first seen, with no visible frame of their own and no notice when they change, where Flutter's Windows embedder lists `HMONITOR`s again at `WM_DISPLAYCHANGE`.
-  Reason: platform — winit lists monitors only through a window or inside its own calls, gives them no number, knows no taskbar, and reports no monitor coming or going.
-  Affect: an app there has no screens until its first window opens, which it hears as that view coming; a visible frame includes the taskbar; a monitor plugged in shows in the list the next time it is read, and a window moved onto it is reported as a metrics change.
+- Change: on Windows the screens are the `HMONITOR`s Win32 lists each time they are read, with their work areas as visible frames, as Flutter's Windows embedder lists them, but with no notice when they change, where Flutter's lists them again at `WM_DISPLAYCHANGE`.
+  Reason: missing — the embedder hears no `WM_DISPLAYCHANGE` yet.
+  Affect: a monitor plugged in shows in the list the next time it is read, and a window moved onto it is reported as a metrics change.
+
+- Change: on Linux the screens are winit's monitors, listed through the app's first window, numbered in the order first seen, with no visible frame of their own and no notice when they change.
+  Reason: platform — winit lists monitors only through a window or inside its own calls, gives them no number, knows no panel, and reports no monitor coming or going.
+  Affect: an app there has no screens until its first window opens, which it hears as that view coming; a visible frame includes the panels; a monitor plugged in shows in the list the next time it is read, and a window moved onto it is reported as a metrics change.
 
 ## view.rs / rasterizer.rs
 
