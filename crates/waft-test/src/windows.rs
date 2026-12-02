@@ -120,8 +120,7 @@ impl TestWindow {
         let [width, height] = config.size;
         let [left, top] = config.position.unwrap_or([0.0, 0.0]);
         Rc::new_cyclic(|window: &Weak<TestWindow>| {
-            let window: Weak<dyn HostWindow> = window.clone();
-            view.set_window(Some(window));
+            view.set_window(Some(window.clone()));
             TestWindow {
                 view: Rc::new(view),
                 frame: Cell::new(Rect::from_ltwh(left, top, width, height)),

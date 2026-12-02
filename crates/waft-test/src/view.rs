@@ -5,10 +5,11 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use waft_embedder::{
-    GestureSettings, HostWindow, RequestId, Scene, ScreenId, Size, TitleBarArea, View,
-    ViewConstraints, ViewHost, ViewId, ViewMetrics, ViewPadding, WindowRef,
+    GestureSettings, RequestId, Scene, ScreenId, Size, TitleBarArea, View, ViewConstraints,
+    ViewHost, ViewId, ViewMetrics, ViewPadding, WindowRef,
 };
 
+use crate::TestWindow;
 use crate::view_host::TestViewHost;
 
 /// The id of a [`TestView`] given none: the view of a test with one, as the engine numbers
@@ -44,7 +45,7 @@ pub struct TestView {
     request_id: Option<RequestId>,
     initial_data: Option<String>,
     /// The window the view is in, until it closes; held weakly, since the window holds the view.
-    window: RefCell<Option<Weak<dyn HostWindow>>>,
+    window: RefCell<Option<Weak<TestWindow>>>,
     /// What the view asks of the system, recorded.
     host: TestViewHost,
     /// The host the app gave a view it added, which takes what the view asks of the system in
@@ -262,8 +263,14 @@ impl TestView {
         &self.host
     }
 
+    /// The window the view is in, until it closes, with what it records: what `View::window`
+    /// answers, as the test's own window.
+    pub fn test_window(&self) -> Option<Rc<TestWindow>> {
+        self.window.borrow().as_ref()?.upgrade()
+    }
+
     /// The view is in `window` from now on, or in none.
-    pub(crate) fn set_window(&self, window: Option<Weak<dyn HostWindow>>) {
+    pub(crate) fn set_window(&self, window: Option<Weak<TestWindow>>) {
         *self.window.borrow_mut() = window;
     }
 
@@ -326,6 +333,6 @@ impl View for TestView {
     }
 
     fn window(&self) -> Option<WindowRef> {
-        self.window.borrow().as_ref()?.upgrade()
+        Some(self.test_window()? as WindowRef)
     }
 }
