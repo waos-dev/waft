@@ -2,8 +2,8 @@
 //! with the keychain's Apple Development certificate and a development profile, which Xcode gets
 //! where none it stored will do (`provisioning.rs`); distribution, which Xcode signs as it
 //! exports the app (`export.rs`), so the app is left unsigned here; or a store that signs the app
-//! again for its user, such as AltStore or SideStore, ad hoc, with the entitlements a device build
-//! has (`build ipa --no-codesign`).
+//! again for its user, such as AltStore or SideStore, ad hoc, with the entitlements the app asks for
+//! (`build ipa --no-codesign`).
 //!
 //! Distribution is Xcode's to sign because its certificate may be one Apple keeps in the cloud,
 //! which only Xcode signs with. A store that signs again replaces the signature, but reads the
@@ -118,14 +118,12 @@ fn sign_ad_hoc(app: &Path, entitlements: Option<&Path>) -> Result<()> {
     )
 }
 
-/// Signs `app` ad hoc with the entitlements the app asks for and leave to be debugged: a
-/// development build's, less its team's, which the store's signature names for its user.
+/// Signs `app` ad hoc with the entitlements the app asks for and no more: the store shows its user
+/// each one before it signs the app, and the profile it signs with grants what it is made for,
+/// leave to be debugged among them, as a development profile does.
 fn sign_for_a_store_that_signs_again(project: &Project, app: &Path, out: &Path) -> Result<()> {
     let entitlements = out.join("entitlements.plist");
-    plist::to_file_xml(
-        &entitlements,
-        &Value::Dictionary(debuggable(app_entitlements(project)?)),
-    )?;
+    plist::to_file_xml(&entitlements, &Value::Dictionary(app_entitlements(project)?))?;
     sign_ad_hoc(app, Some(&entitlements))
 }
 
@@ -269,24 +267,6 @@ mod tests {
             signed_with["application-identifier"].as_string(),
             Some("TEAM123456.com.example.app")
         );
-    }
-
-    #[test]
-    fn a_build_for_a_store_that_signs_again_asks_for_the_apps_entitlements_and_to_be_debugged() {
-        let mut asked_for = Dictionary::new();
-        asked_for.insert(
-            "com.apple.developer.kernel.increased-memory-limit".to_owned(),
-            Value::Boolean(true),
-        );
-
-        let signed_with = debuggable(asked_for);
-
-        assert_eq!(
-            signed_with["com.apple.developer.kernel.increased-memory-limit"].as_boolean(),
-            Some(true)
-        );
-        assert_eq!(signed_with["get-task-allow"].as_boolean(), Some(true));
-        assert!(!signed_with.contains_key("application-identifier"));
     }
 
     #[test]
