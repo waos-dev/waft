@@ -175,6 +175,9 @@ Embedder implementation references: Flutter's C++ engine under `flutter/engine/s
 - Change: a window answers whether it is minimized and whether it is occluded, and the app hears each time either changes or the window moves, read on macOS from the window and its notices and elsewhere from winit's events, where Flutter's desktop embedders notify a window's controller at every resize and activation on Windows and at every configure and state change on Linux.
   Reason: platform — winit says whether a window is covered on macOS and X11 alone and reports no minimize, which Windows tells as a resize, macOS with a notice of its own and X11 with nothing winit hears, and Wayland tells a client neither its minimize nor its position.
   Affect: on Wayland a window never reads minimized and its moves go unheard, on Windows it never reads occluded, and under X11 a minimize is heard only when the window's focus changes with it.
+- Change: on macOS a window activated becomes key in front (`makeKeyAndOrderFront`) and the application is not activated, where Flutter's `InternalFlutter_Window_Activate` activates it too (`activateIgnoringOtherApps:`); the application comes forward through `MacOs::activate_application`, `NSApplication.activate`.
+  Reason: platform — macOS activates applications, not windows, and from macOS 14 only cooperatively, so bringing a window forward within the app and bringing the app forward are two calls.
+  Affect: a window activated while the app is in the background takes the keys only once the app is activated, by the app or the user.
 - Change: on Windows a window activated is restored where minimized, put on top and asked the foreground for (`SetForegroundWindow`), as Chromium's `HWNDMessageHandler::Activate` does, where Flutter's Win32 controller only restores it (`ShowWindow(SW_RESTORE)`); on Linux it is winit's `focus_window`, where Flutter's GTK window is presented (`gtk_window_present`).
   Reason: platform — Windows keeps the foreground for the app the user is working with, and a host whose windows are other apps' brings one forward on their request; winit has no present of GTK's.
   Affect: on Windows a window activated while another app has the foreground stays behind and its taskbar button flashes, and while the app may take the foreground it comes to the front; on X11 a minimized window stays minimized, and on Wayland nothing happens.
@@ -335,8 +338,8 @@ Embedder implementation references: Flutter's C++ engine under `flutter/engine/s
 
 ## macos.rs / os/macos → what only macOS offers beyond `Platform`
 
-- Change: `WinitPlatform::macos` slides a window in and hides the app, neither of which Flutter's framework offers.
-  Reason: platform — an app that places a window against the screen, such as a panel above its Dock icon, needs them, and `Platform` stays Flutter's.
+- Change: `WinitPlatform::macos` slides a window in, hides the app and activates it, none of which Flutter's framework offers.
+  Reason: platform — an app that places a window against the screen, such as a panel above its Dock icon, needs the first two, and one that comes forward on its own, as at a click on its status item, the last; `Platform` stays Flutter's.
   Affect: an app reaches them only on macOS; on other systems `macos()` is `None`.
 
 ## windows_os.rs, linux.rs → what only Windows and Linux offer beyond `Platform`

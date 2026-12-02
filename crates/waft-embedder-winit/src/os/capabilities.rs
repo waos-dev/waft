@@ -687,6 +687,11 @@ pub(crate) trait ApplicationControl {
     /// Hides the application's windows and hands the focus to the application that had it
     /// before, as the system's Hide command does. Nothing where the system has no such command.
     fn hide_application() {}
+
+    /// Brings the application forward, its key window with the focus, as far as the system lets
+    /// it, where the system activates an application apart from its windows. Nothing where an
+    /// application comes forward with the window activated, as on Windows and Linux.
+    fn activate_application() {}
 }
 
 /// What the system says of the application as a whole beyond the events winit reports: whether

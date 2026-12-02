@@ -1,12 +1,10 @@
 //! What a window's configuration asks of AppKit beyond winit's attributes: its shadow, its keys
 //! offered to the framework before the menu bar, presence on every Space, and the glass or blur
-//! behind a see-through window. And a window brought forward and a view focused, as Flutter's
-//! macOS embedder does each.
+//! behind a see-through window. And a window brought forward and a view focused, within the
+//! application, which neither activates.
 
-use objc2::MainThreadMarker;
 use objc2_app_kit::{
-    NSApplication, NSGlassEffectViewStyle, NSVisualEffectMaterial, NSVisualEffectState,
-    NSWindowCollectionBehavior,
+    NSGlassEffectViewStyle, NSVisualEffectMaterial, NSVisualEffectState, NSWindowCollectionBehavior,
 };
 use waft_embedder::{MacosTitleBar, TitleBarAction, WindowBackground, WindowConfig};
 use winit::event_loop::ActiveEventLoop;
@@ -67,17 +65,13 @@ impl WindowChrome for AppKit {
         }
     }
 
-    /// Flutter's `InternalFlutter_Window_Activate`: the application comes forward, and the window
-    /// becomes key in front, out of the Dock where it is minimized. winit's `focus_window` makes
-    /// the same calls, but not for a minimized window.
+    /// `makeKeyAndOrderFront`: the window becomes key in front, out of the Dock where it is
+    /// minimized, and the application is not activated (`MacOs::activate_application`), where
+    /// Flutter's `InternalFlutter_Window_Activate` and winit's `focus_window` activate it too.
     fn activate(window: &dyn Window) {
-        let (Some(main_thread), Some(ns_window)) = (MainThreadMarker::new(), ns_window(window))
-        else {
-            return;
-        };
-        #[allow(deprecated)]
-        NSApplication::sharedApplication(main_thread).activateIgnoringOtherApps(true);
-        ns_window.makeKeyAndOrderFront(None);
+        if let Some(ns_window) = ns_window(window) {
+            ns_window.makeKeyAndOrderFront(None);
+        }
     }
 
     /// Flutter's `-[FlutterEngine onFocusChangeRequest:]`: the view becomes the window's first

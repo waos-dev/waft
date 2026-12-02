@@ -2,7 +2,7 @@
 //! application: files and links to open (`application:openURLs:`), a click on the Dock icon or
 //! another reopen (`applicationShouldHandleReopen:hasVisibleWindows:`), quitting
 //! (`applicationShouldTerminate:`) and the Dock icon's menu (`applicationDockMenu:`, which
-//! `menus/dock_menu` keeps); and hiding the application, which AppKit does itself.
+//! `menus/dock_menu` keeps); and hiding and activating the application, which AppKit does itself.
 //!
 //! winit leaves `NSApp`'s delegate to the application, and only observes the launch and the
 //! termination through notices. The embedder sets its delegate before the loop runs, since AppKit
@@ -27,7 +27,7 @@ use std::path::PathBuf;
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, available, define_class, msg_send};
 use objc2_app_kit::{NSApplication, NSApplicationDelegate, NSApplicationTerminateReply, NSMenu};
 use objc2_foundation::{NSArray, NSURL};
 use winit::event_loop::ActiveEventLoop;
@@ -75,6 +75,22 @@ impl ApplicationControl for AppKit {
     fn hide_application() {
         if let Some(mtm) = MainThreadMarker::new() {
             NSApplication::sharedApplication(mtm).hide(None);
+        }
+    }
+
+    /// `activate`, which from macOS 14 is cooperative: macOS activates the application where the
+    /// one in front yielded its activation to it (`yieldActivationToApplication:`), and otherwise
+    /// as it decides; before macOS 14, `activateIgnoringOtherApps:`.
+    fn activate_application() {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let application = NSApplication::sharedApplication(mtm);
+        if available!(macos = 14.0) {
+            application.activate();
+        } else {
+            #[allow(deprecated)]
+            application.activateIgnoringOtherApps(true);
         }
     }
 }

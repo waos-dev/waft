@@ -1,5 +1,5 @@
 //! What only macOS offers an app, beyond `Platform`: hearing the system ask the app to show itself
-//! again, a window that slides in, hiding the whole app, keeping the app from being throttled
+//! again, a window that slides in, hiding and activating the whole app, keeping the app from being throttled
 //! while it does work the user is waiting on, the system's blur or glass behind a window's
 //! content, a composition layer placed in a `CALayer` the app holds, and a layer the system draws shown as a composition layer's content.
 //! Flutter's framework has no API for any of them, so they are this embedder's own, and an app
@@ -76,6 +76,16 @@ impl MacOs {
     /// switcher, shows the windows that were visible.
     pub fn hide_application(&self) {
         System::hide_application();
+    }
+
+    /// Brings the application forward, its key window with the focus, as macOS lets it:
+    /// `NSApplication.activate`, which from macOS 14 is cooperative, honoured where the app in
+    /// front yielded its activation to this one, and otherwise as macOS decides. A window's
+    /// [`activate`](waft_embedder::HostWindow::activate) brings that window forward within the
+    /// application and activates no application, so an app that means to come forward, as a
+    /// click on its status item or a later launch asks, calls this too. Main thread.
+    pub fn activate_application(&self) {
+        System::activate_application();
     }
 
     /// Tells macOS the app is doing work the user is waiting on, such as compiling or running
