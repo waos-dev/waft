@@ -22,7 +22,7 @@ use waft_embedder::{
     AppExitType, CheckState, Color, IconImage, MenuEntry, MenuItem, MenuItemCheck, Offset, ViewId,
     WindowConfig,
 };
-use waft_embedder_winit::{LinuxSettings, WinitEmbedder};
+use waft_embedder_winit::{LinuxSettings, WinitEmbedder, WinitPlatform};
 use waft_foundation::{App, Entity, VoidCallback};
 use waft_gestures::TapUpDetails;
 use waft_painting::{BoxDecoration, EdgeInsetsGeometry, TextStyle};
@@ -222,11 +222,18 @@ fn choose(choices: &Entity<Choices>, what: &'static str) -> VoidCallback {
     })
 }
 
-/// Activates the app's window, which shows it and brings it in front.
+/// Activates the app's window, which shows it and brings it in front, and on macOS the app, which
+/// a click on a status item leaves where it is.
 fn bring_window_forward(app: &mut App) {
     let platform = app.platform();
     for window in platform.views().iter().filter_map(|view| view.window()) {
         window.activate();
+    }
+    if let Some(macos) = platform
+        .downcast_ref::<WinitPlatform>()
+        .and_then(WinitPlatform::macos)
+    {
+        macos.activate_application();
     }
 }
 

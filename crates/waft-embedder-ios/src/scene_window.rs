@@ -10,7 +10,9 @@
 //!   window has no icon of its own;
 //! - closing destroys the scene's session (`requestSceneSessionDestruction`), and the view goes as
 //!   UIKit tells the app the session was discarded, as when the user closes the window;
-//! - activating and showing bring the scene forward (`requestSceneSessionActivation`);
+//! - activating and showing bring the session's scene forward (`requestSceneSessionActivation`),
+//!   connecting it again where UIKit had disconnected it, and, for the app's main window while it
+//!   has no session, ask for a new scene, which connects as it;
 //! - a scene in the background, or disconnected, is not shown, so its window is occluded; UIKit
 //!   tells the app of no minimizing, nor of a window maximized or in full screen;
 //! - the system places and sizes every window, so the frame is the view's size at the origin, and
@@ -106,8 +108,12 @@ impl HostWindow for SceneWindow {
     fn hide(&self) {}
 
     fn activate(&self) {
-        if let Some(session) = self.session() {
-            scene_sessions::activate(main_thread(), &session);
+        let Some(view) = self.view.upgrade() else {
+            return;
+        };
+        match view.session() {
+            Some(session) => scene_sessions::activate(main_thread(), &session),
+            None => scene_sessions::request_main_window(main_thread()),
         }
     }
 

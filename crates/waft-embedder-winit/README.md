@@ -11,7 +11,7 @@ What it provides:
 - The system's media: players, media assets and cameras, image codecs, video frame readers and video decoders, where the system has them: VideoToolbox's on macOS, Media Foundation's decoders on Windows (H.264, HEVC, VP9 and AV1, the stream read by `waft-video-codecs`; HEVC's and AV1's where Microsoft's Store extensions are installed), their pictures in NV12 textures shared by NT handle, or P010 for a stream of ten bits, and GStreamer's on Linux (H.264, HEVC, VP9 and AV1).
 - The user's appearance, languages and local time zone.
 - HTTP over `NSURLSession` and the file system on the embedder's threads, on macOS; Windows and Linux answer `None` until their clients are written.
-- macOS only, through `WinitPlatform::macos`: hearing a reopen, a window that slides in, hiding the app, placing a composition layer in a `CALayer` the app holds, showing the system's layer as one, and keeping the app from being throttled while it does work the user is waiting on (`MacOs::begin_user_activity`, with a `UserActivity` that ends the activity when dropped).
+- macOS only, through `WinitPlatform::macos`: hearing a reopen, a window that slides in, hiding and activating the app, placing a composition layer in a `CALayer` the app holds, showing the system's layer as one, and keeping the app from being throttled while it does work the user is waiting on (`MacOs::begin_user_activity`, with a `UserActivity` that ends the activity when dropped).
 
 ## Video decoders on Linux
 

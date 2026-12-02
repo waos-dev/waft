@@ -4,9 +4,9 @@
 //! A view is one scene's window (`view.rs`), and outlives the scene: UIKit disconnects a scene in
 //! the background to free its memory and connects it again, by the same session, when the user
 //! comes back, and the view the session had is the scene's again. The view the app is given at
-//! launch, Flutter's implicit view, goes to the first scene that connects as the app's main window,
-//! and every other scene shows a view of its own: one the app asked for, or one the platform gave
-//! (`view_requests.rs`). A view is reached by its id, or by its scene's session, and a frame is
+//! launch, Flutter's implicit view, is the app's main window, whose session a launch before marked
+//! as it, or else the first scene's that connects as it, and every other scene shows a view of its
+//! own: one the app asked for, or one the platform gave (`view_requests.rs`). A view is reached by its id, or by its scene's session, and a frame is
 //! asked for and drawn by view. Flutter's iOS embedding has no counterpart, since its engine feeds
 //! one view controller in one scene.
 //!
@@ -69,9 +69,9 @@ impl Views {
         self.views.borrow().values().cloned().collect()
     }
 
-    /// The view no scene shows: the implicit view before its first scene, or after the user closed
-    /// its session for good, which a scene that connects as the app's main window shows.
-    pub(crate) fn without_a_scene(&self) -> Option<Rc<IosView>> {
+    /// The view with no session: the implicit view while the app has no main window, before the
+    /// first or once the user closed it for good, which the next scene carrying nothing shows.
+    pub(crate) fn without_a_session(&self) -> Option<Rc<IosView>> {
         self.views
             .borrow()
             .values()

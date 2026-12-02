@@ -8,15 +8,15 @@
 //! hears of that.
 //!
 //! The handle keeps when the window first shows. Where a window shown before its view's first frame
-//! is seen empty until then (`WindowChrome::EMPTY_UNTIL_FIRST_FRAME`, Windows), a window made
-//! `visible` is made hidden and shows with that frame, activated, as Flutter's Windows host shows a
-//! new window at its first frame and Chromium's activates a window it shows as a normal one
+//! is seen empty until then (`WindowChrome::EMPTY_UNTIL_FIRST_FRAME`, Windows and X11), a window
+//! made `visible` is made hidden and shows with that frame, activated, as Flutter's Windows host
+//! shows a new window at its first frame and Chromium's activates a window it shows as a normal one
 //! (`HWNDMessageHandler::Show`): opened from a shortcut while another app's window is in front, it
 //! comes in front of it. `show`, `hide` and `activate` act at once and end the wait: an early
 //! `hide` keeps the window hidden, and `activate` shows it, as Flutter's `activate` restores a
-//! window with `SW_RESTORE`. A window made with
-//! `visible: false` stays hidden until the app shows it. There is no timeout: a view that never
-//! presents a frame keeps its window hidden, as in Flutter.
+//! window with `SW_RESTORE`. A window made with `visible: false` stays hidden until the app shows
+//! it. There is no timeout: a view that never presents a frame keeps its window hidden, as in
+//! Flutter.
 //!
 //! The invariant a later editor could break: frames follow whether a view is in sight, and a view
 //! out of sight is served none (`frame_scheduler.rs`), so a window held hidden for its first frame

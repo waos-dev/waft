@@ -253,6 +253,8 @@ pub trait HostWindow: 'static {
     /// the size and position it had before, brings it to the front and gives it the focus, as far
     /// as the system lets the app; where it does not, the system draws attention to the window
     /// instead.
+    /// The window alone: where the system activates an application apart from its windows, as
+    /// macOS does, the application is not activated, which its platform's own call does.
     fn activate(&self);
 
     /// Flutter `WindowController.isMinimized`; macOS `isMiniaturized`, Windows `IsIconic`.

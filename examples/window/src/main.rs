@@ -160,18 +160,20 @@ fn show_launched(app: &mut App, launch: Launch) {
 }
 
 /// Brings `view`'s window forward: on Linux with the launch's activation token, which the desktop
-/// asks for; elsewhere by activating it, which on Windows the launch let this process do.
+/// asks for; elsewhere by activating it, which on Windows the launch let this process do, and on
+/// macOS the app with it.
 fn bring_forward(app: &mut App, view: &ViewRef, activation_token: Option<&str>) {
     let Some(window) = view.window() else {
         return;
     };
     let platform = app.platform();
-    let linux = platform
-        .downcast_ref::<WinitPlatform>()
-        .and_then(WinitPlatform::linux);
-    match (linux, activation_token) {
+    let winit = platform.downcast_ref::<WinitPlatform>();
+    match (winit.and_then(WinitPlatform::linux), activation_token) {
         (Some(linux), Some(token)) => linux.activate(&window, token),
         _ => window.activate(),
+    }
+    if let Some(macos) = winit.and_then(WinitPlatform::macos) {
+        macos.activate_application();
     }
 }
 

@@ -127,10 +127,10 @@ pub(crate) trait WindowMotion {
 pub(crate) trait WindowChrome {
     /// Whether a window shown before its view's first frame is seen empty until then, as a Windows
     /// window that shows its DirectComposition visuals alone is, with no redirection bitmap for
-    /// Windows to paint. Where it is, a window made visible shows with that frame
-    /// (`host_window.rs`). Elsewhere a window shows at once: macOS and X11 show its background
-    /// until then, Wayland maps it with its first buffer, and macOS gives a window it does not
-    /// show no frame.
+    /// Windows to paint, and an X11 window, which the server maps see-through until it is drawn.
+    /// Where it is, a window made visible shows with that frame (`host_window.rs`). Elsewhere a
+    /// window shows at once: macOS shows its background until then, and gives a window it does
+    /// not show no frame.
     const EMPTY_UNTIL_FIRST_FRAME: bool = false;
 
     /// winit's attributes with the system's own for `config` and the app's `linux` settings, made
@@ -687,6 +687,11 @@ pub(crate) trait ApplicationControl {
     /// Hides the application's windows and hands the focus to the application that had it
     /// before, as the system's Hide command does. Nothing where the system has no such command.
     fn hide_application() {}
+
+    /// Brings the application forward, its key window with the focus, as far as the system lets
+    /// it, where the system activates an application apart from its windows. Nothing where an
+    /// application comes forward with the window activated, as on Windows and Linux.
+    fn activate_application() {}
 }
 
 /// What the system says of the application as a whole beyond the events winit reports: whether

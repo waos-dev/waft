@@ -36,8 +36,16 @@ pub(super) fn activate(hwnd: HWND) {
     }
 }
 
-/// Gives the keys to `hwnd`, a window of this thread.
+/// Gives the keys to `hwnd`, a window of this thread, where it is shown. A hidden window stays as
+/// it is, as `activate` leaves it: `SetFocus` would activate it, taking the foreground for a
+/// window the user does not see, and the window takes the keys as it is shown and activated, a
+/// window made visible at its first frame among them.
 pub(super) fn focus(hwnd: HWND) {
-    // SAFETY: the call takes the window's handle alone, and a handle no longer valid only fails it.
-    unsafe { SetFocus(hwnd.0) };
+    let hwnd = hwnd.0;
+    // SAFETY: the calls take the window's handle alone, and a handle no longer valid only fails them.
+    unsafe {
+        if IsWindowVisible(hwnd) != 0 {
+            SetFocus(hwnd);
+        }
+    }
 }

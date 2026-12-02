@@ -7,8 +7,8 @@
 //! icon in its executable's resources, which app the taskbar takes the process and each window for
 //! (`app_identity`), DirectComposition's composition layers beneath a view drawn on a visual of its
 //! own (`composition`), over textures shared by NT handle (`shared_textures`), each display's
-//! refreshes (`display_links`), Media Foundation's H.264 decoder (`video_decoders`), and the LUID
-//! of the adapter a device runs on (`adapters`).
+//! refreshes (`display_links`), the screens, known with no window (`screens`), Media Foundation's
+//! H.264 decoder (`video_decoders`), and the LUID of the adapter a device runs on (`adapters`).
 
 // Win32 is reached through system calls, which Rust reaches through `unsafe`; this module and its
 // children are the one place on Windows that writes it.
@@ -26,6 +26,7 @@ mod local_time;
 mod menus;
 mod notifications;
 mod opener;
+mod screens;
 mod shared_textures;
 mod video_decoders;
 
@@ -34,7 +35,8 @@ pub use shared_textures::SharedTexture;
 use std::sync::Arc;
 
 use waft_embedder::{
-    Compositor, GpuId, HardwareBuffer, IconImage, TargetPlatform, TitleBarAction, WindowConfig,
+    Compositor, GpuId, HardwareBuffer, IconImage, Screen, ScreenId, TargetPlatform, TitleBarAction,
+    WindowConfig,
 };
 use windows::Win32::Foundation::{HWND, LUID};
 use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
@@ -44,6 +46,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use winit::dpi::PhysicalSize;
 use winit::event_loop::ActiveEventLoop;
 use winit::icon::Icon;
+use winit::monitor::MonitorHandle;
 use winit::platform::windows::{WinIcon, WindowAttributesWindows, WindowExtWindows};
 use winit::raw_window_handle::RawWindowHandle;
 use winit::window::{Window, WindowAttributes};
@@ -250,7 +253,16 @@ impl StandardStreams for Windows {
     }
 }
 
-impl Screens for Windows {}
+/// The monitors Win32 lists, with no window (`screens`), each by its `HMONITOR`.
+impl Screens for Windows {
+    fn screens(_window: Option<&dyn Window>) -> Vec<Screen> {
+        screens::screens()
+    }
+
+    fn screen_id(monitor: &MonitorHandle) -> ScreenId {
+        ScreenId(monitor.native_id())
+    }
+}
 impl PointerQueries for Windows {}
 /// A GPU for each adapter, named by its LUID (`adapters`): Media Foundation's decoders, which put their pictures
 /// in textures shared on that adapter; no allocator, as producers bring their own textures. A
