@@ -123,7 +123,10 @@ fn sign_ad_hoc(app: &Path, entitlements: Option<&Path>) -> Result<()> {
 /// leave to be debugged among them, as a development profile does.
 fn sign_for_a_store_that_signs_again(project: &Project, app: &Path, out: &Path) -> Result<()> {
     let entitlements = out.join("entitlements.plist");
-    plist::to_file_xml(&entitlements, &Value::Dictionary(app_entitlements(project)?))?;
+    plist::to_file_xml(
+        &entitlements,
+        &Value::Dictionary(app_entitlements(project)?),
+    )?;
     sign_ad_hoc(app, Some(&entitlements))
 }
 
