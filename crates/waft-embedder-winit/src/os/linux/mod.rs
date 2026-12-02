@@ -141,6 +141,11 @@ impl WindowMotion for Linux {}
 /// icon for the window. A window that names an app id of its own is that app's instead, and a
 /// window given a launch's activation token takes the focus with it (XDG activation).
 impl WindowChrome for Linux {
+    /// X11 maps a window before it is drawn, see-through until its first frame. On Wayland the
+    /// rule changes nothing: the compositor shows a window with its first buffer, and a client
+    /// cannot hide one, so winit's hiding and showing do nothing there.
+    const EMPTY_UNTIL_FIRST_FRAME: bool = true;
+
     fn extend_attributes(
         event_loop: &dyn ActiveEventLoop,
         attributes: WindowAttributes,

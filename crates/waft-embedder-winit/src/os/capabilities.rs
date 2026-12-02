@@ -127,10 +127,10 @@ pub(crate) trait WindowMotion {
 pub(crate) trait WindowChrome {
     /// Whether a window shown before its view's first frame is seen empty until then, as a Windows
     /// window that shows its DirectComposition visuals alone is, with no redirection bitmap for
-    /// Windows to paint. Where it is, a window made visible shows with that frame
-    /// (`host_window.rs`). Elsewhere a window shows at once: macOS and X11 show its background
-    /// until then, Wayland maps it with its first buffer, and macOS gives a window it does not
-    /// show no frame.
+    /// Windows to paint, and an X11 window, which the server maps see-through until it is drawn.
+    /// Where it is, a window made visible shows with that frame (`host_window.rs`). Elsewhere a
+    /// window shows at once: macOS shows its background until then, and gives a window it does
+    /// not show no frame.
     const EMPTY_UNTIL_FIRST_FRAME: bool = false;
 
     /// winit's attributes with the system's own for `config` and the app's `linux` settings, made
