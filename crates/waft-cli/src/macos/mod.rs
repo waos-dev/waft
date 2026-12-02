@@ -21,7 +21,7 @@ use anyhow::{Context, Result, bail};
 use plist::{Dictionary, Value};
 
 use crate::apple::{self, SigningIdentity, SigningSettings};
-use crate::cargo::{self, Artifact, Build};
+use crate::cargo::{self, Artifact, Build, Target};
 use crate::carried;
 use crate::file_associations;
 use crate::icons;
@@ -166,17 +166,20 @@ fn make_app(project: &Project, profile: Profile, signing: &Signing) -> Result<Pa
         bail!("macOS builds need macOS");
     }
     let minimum_version = minimum_version(project)?;
-    let env = compile_env(&minimum_version);
-    let executable = cargo::build(&Build {
-        project,
-        package: &project.package,
-        profile,
-        triple: None,
-        artifact: Artifact::Executable(&project.bin),
-        env: env.clone(),
-        link_inputs: Vec::new(),
-    })?;
-    let carried = carried::build(project, profile, &env)?;
+    let carried = carried::targets(&project.macos);
+    let carried_targets: Vec<Target> = carried.iter().map(|carried| carried.target).collect();
+    let (executable, carried_files) = cargo::build_with(
+        &Build {
+            project,
+            package: &project.package,
+            profile,
+            triple: None,
+            artifact: Artifact::Executable(&project.bin),
+            env: compile_env(&minimum_version),
+            link_inputs: Vec::new(),
+        },
+        &carried_targets,
+    )?;
     let out = project.out_dir("macos", profile);
     let app = out.join(format!("{}.app", project.name));
     if app.exists() {
@@ -195,7 +198,7 @@ fn make_app(project: &Project, profile: Profile, signing: &Signing) -> Result<Pa
     )?;
     plist::to_file_xml(contents.join("Info.plist"), &Value::Dictionary(info))?;
     copy_resources(project, &resources)?;
-    for placed in carried::put_in(&contents, &carried)? {
+    for placed in carried::put_in(&contents, &carried, &carried_files)? {
         apple::sign(&placed, &signing.settings(None))?;
     }
     let entitlements = write_entitlements(project, &out)?;
