@@ -39,7 +39,7 @@ use crate::lifecycle::{SceneState, ScenesLifecycle};
 use crate::platform::IosPlatform;
 use crate::scene_sessions;
 use crate::view::{Arrived, IosView};
-use crate::view_requests::{Arrival, Carried, session_info};
+use crate::view_requests::{Arrival, Carried, main_window_info, session_info};
 use crate::view_session::ViewSession;
 use crate::views::Views;
 
@@ -192,7 +192,7 @@ impl<C: EmbedderClient> Host<C> {
             views.take_id(),
             &gpu,
             Arrived::default(),
-            ViewSession::main_window(),
+            ViewSession::main_window(scene_sessions::main_window_session(main_thread)),
         ));
         crate::keyboard_notices::observe(main_thread);
         let client = start(Rc::clone(&platform) as PlatformRef);
@@ -239,9 +239,10 @@ impl<C: EmbedderClient> Host<C> {
     }
 
     /// The view a scene of `session` that connects as `arrival` shows, and whether it was made
-    /// now: the implicit view, for the app's main window while no scene shows it, or a view of its
-    /// own made with `session`, the request's or one the platform gave, whose session keeps its
-    /// initial data for the window iPadOS restores at a later launch.
+    /// now: the implicit view, for the app's main window where the app has none, its session marked
+    /// as the main window's from now on, or a view of its own made with `session`, the request's or
+    /// one the platform gave, whose session keeps its initial data for the window iPadOS restores
+    /// at a later launch.
     fn view_arriving(
         &mut self,
         arrival: Arrival,
@@ -249,8 +250,9 @@ impl<C: EmbedderClient> Host<C> {
         session: String,
     ) -> (Rc<IosView>, bool) {
         let arrived = match arrival {
-            Arrival::Main => match self.views.without_a_scene() {
+            Arrival::Main => match self.views.without_a_session() {
                 Some(view) => {
+                    scene_sessions::keep_in_session(&scene.session(), &main_window_info());
                     view.show_main_window_in(session);
                     return (view, false);
                 }

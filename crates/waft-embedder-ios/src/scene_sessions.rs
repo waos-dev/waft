@@ -79,6 +79,25 @@ pub(crate) fn activate(main_thread: MainThreadMarker, session: &str) {
         );
 }
 
+/// The open session of the app's main window, connected or not, that a launch before marked as it
+/// (`view_requests::main_window_info`); none before the first, or once the user closed it for good.
+pub(crate) fn main_window_session(main_thread: MainThreadMarker) -> Option<String> {
+    UIApplication::sharedApplication(main_thread)
+        .openSessions()
+        .iter()
+        .find(|session| crate::view_requests::is_main_window(&carried_by_session(session)))
+        .map(|session| session.persistentIdentifier().to_string())
+}
+
+/// Asks UIKit for a new scene carrying nothing, which connects as the app's main window where the
+/// app has none.
+pub(crate) fn request_main_window(main_thread: MainThreadMarker) {
+    // As in `request_scene`: the call every iOS the app runs on has.
+    #[allow(deprecated)]
+    UIApplication::sharedApplication(main_thread)
+        .requestSceneSessionActivation_userActivity_options_errorHandler(None, None, None, None);
+}
+
 /// Closes the scene of the session `session` names for good: UIKit disconnects it and then tells
 /// the app's delegate that the session was discarded.
 pub(crate) fn destroy(main_thread: MainThreadMarker, session: &str) {

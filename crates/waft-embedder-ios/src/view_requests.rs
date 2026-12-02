@@ -13,8 +13,9 @@
 //! - one whose activity or session marks a window the app asked for otherwise, as a window an
 //!   earlier run asked for and iPadOS restores, is a view the platform gave, carrying the initial
 //!   data it was asked for with;
-//! - any other is the app's main window: the implicit view while no scene shows it, and otherwise
-//!   a view the platform gave with no initial data, as for a window the user opens themselves.
+//! - any other is the app's main window where the app has none, its session marked as the main
+//!   window's from then on, and otherwise a view the platform gave with no initial data, as for a
+//!   window the user opens themselves.
 //!
 //! A request is answered once: the invariant a later editor will break is that the request leaves
 //! [`ViewRequests`] as its view arrives, so no second scene carrying the same activity is told as
@@ -35,6 +36,9 @@ const PROCESS: &str = "rs.waft.process";
 const INITIAL_DATA: &str = "rs.waft.initial_data";
 /// A session's mark that its scene shows a window the app asked for, which is never the main one.
 const WINDOW: &str = "rs.waft.window";
+/// A session's mark that it is the app's main window, which iPadOS keeps across launches, so a
+/// later launch knows its main window before any scene shows it.
+const MAIN_WINDOW: &str = "rs.waft.main_window";
 
 /// What a user activity's or a session's `userInfo` carries, by key: its strings, the plist type
 /// UIKit keeps of a session.
@@ -133,6 +137,18 @@ impl ViewRequests {
         let title = self.waiting.borrow_mut().remove(&request)?;
         Some((request, title))
     }
+}
+
+/// What the session of the app's main window keeps: its mark as the main window's.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub(crate) fn main_window_info() -> Carried {
+    Carried::from([(MAIN_WINDOW.to_owned(), "1".to_owned())])
+}
+
+/// Whether a session keeping `kept` is the app's main window.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub(crate) fn is_main_window(kept: &Carried) -> bool {
+    kept.contains_key(MAIN_WINDOW)
 }
 
 /// What the session of a window the app asked for keeps, so the window arrives with its initial

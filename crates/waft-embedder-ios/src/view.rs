@@ -116,13 +116,12 @@ impl IosView {
         })
     }
 
-    /// The session whose scenes show the view: its own, or the main window's while a scene shows
-    /// it.
+    /// The session whose scenes show the view: its own, or the main window's while it has one.
     pub(crate) fn session(&self) -> Option<String> {
         self.session.current()
     }
 
-    /// The view is the app's main window, shown by `session`'s scenes from now on.
+    /// The view is the app's main window, which is `session` from now on.
     pub(crate) fn show_main_window_in(&self, session: String) {
         self.session.show_main_window_in(session);
     }
