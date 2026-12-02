@@ -1,5 +1,6 @@
 //! What a macOS bundle carries beside the app's executable: helper executables and libraries,
-//! other targets of the app's workspace, built with the app.
+//! other targets of the app's workspace, built with the app in one cargo build, so the
+//! dependencies they share with it compile once, with the same profile and environment.
 //!
 //! A helper goes in `Contents/Helpers`, as Chrome keeps its app shims' loader in its framework's
 //! Helpers, and a library in `Contents/Frameworks`. The bundle signs each before itself
@@ -11,12 +12,12 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use cargo_metadata::{Metadata, TargetKind};
 
-use crate::cargo::{self, Artifact, Build};
-use crate::project::{Helper, Library, MacosMetadata, Profile, Project};
+use crate::cargo::{Artifact, Target};
+use crate::project::MacosMetadata;
 
-/// A target the bundle carries, built: its file, and where it goes under `Contents`.
-pub struct Carried {
-    file: PathBuf,
+/// A target the bundle carries: what cargo builds, and where its file goes under `Contents`.
+pub struct Carried<'a> {
+    pub target: Target<'a>,
     place: PathBuf,
 }
 
@@ -44,82 +45,40 @@ pub fn check(macos: &MacosMetadata, metadata: &Metadata) -> Result<()> {
     Ok(())
 }
 
-/// Builds every helper and library the app's bundle carries, as the app's executable is built:
-/// with the same profile, for this machine, in the same environment, `env`, so each is compiled
-/// for the same macOS version.
-pub fn build(
-    project: &Project,
-    profile: Profile,
-    env: &[(&'static str, String)],
-) -> Result<Vec<Carried>> {
-    let helpers = project
-        .macos
-        .helpers
-        .iter()
-        .map(|helper| build_helper(project, profile, helper, env));
-    let libraries = project
-        .macos
-        .libraries
-        .iter()
-        .map(|library| build_library(project, profile, library, env));
+/// Every helper and library the app's bundle carries, which the bundle builds with the app's
+/// executable, in one cargo build (`cargo::build_with`).
+pub fn targets(macos: &MacosMetadata) -> Vec<Carried<'_>> {
+    let helpers = macos.helpers.iter().map(|helper| Carried {
+        target: Target {
+            package: &helper.package,
+            artifact: Artifact::Executable(&helper.bin),
+        },
+        place: helper_place(&helper.bin),
+    });
+    let libraries = macos.libraries.iter().map(|library| Carried {
+        target: Target {
+            package: &library.package,
+            artifact: Artifact::Library(&library.lib),
+        },
+        place: library_place(&library.lib),
+    });
     helpers.chain(libraries).collect()
 }
 
-/// Puts `carried` in the bundle's `contents`, each where it goes; answers where each went.
-pub fn put_in(contents: &Path, carried: &[Carried]) -> Result<Vec<PathBuf>> {
+/// Puts each of `carried` in the bundle's `contents`, where it goes, from its file in `files`,
+/// which `cargo::build_with` answers in the same order; answers where each went.
+pub fn put_in(contents: &Path, carried: &[Carried], files: &[PathBuf]) -> Result<Vec<PathBuf>> {
     carried
         .iter()
-        .map(|target| {
-            let dest = contents.join(&target.place);
+        .zip(files)
+        .map(|(carried, file)| {
+            let dest = contents.join(&carried.place);
             fs::create_dir_all(dest.parent().context("a carried file has a folder")?)?;
-            fs::copy(&target.file, &dest).with_context(|| {
-                format!("could not copy {} into the bundle", target.file.display())
-            })?;
+            fs::copy(file, &dest)
+                .with_context(|| format!("could not copy {} into the bundle", file.display()))?;
             Ok(dest)
         })
         .collect()
-}
-
-fn build_helper(
-    project: &Project,
-    profile: Profile,
-    helper: &Helper,
-    env: &[(&'static str, String)],
-) -> Result<Carried> {
-    let file = cargo::build(&Build {
-        project,
-        package: &helper.package,
-        profile,
-        triple: None,
-        artifact: Artifact::Executable(&helper.bin),
-        env: env.to_vec(),
-        link_inputs: Vec::new(),
-    })?;
-    Ok(Carried {
-        file,
-        place: helper_place(&helper.bin),
-    })
-}
-
-fn build_library(
-    project: &Project,
-    profile: Profile,
-    library: &Library,
-    env: &[(&'static str, String)],
-) -> Result<Carried> {
-    let file = cargo::build(&Build {
-        project,
-        package: &library.package,
-        profile,
-        triple: None,
-        artifact: Artifact::Library(&library.lib),
-        env: env.to_vec(),
-        link_inputs: Vec::new(),
-    })?;
-    Ok(Carried {
-        file,
-        place: library_place(&library.lib),
-    })
 }
 
 /// Where helper `bin` goes under `Contents`.
