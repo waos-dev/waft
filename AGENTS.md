@@ -52,6 +52,8 @@ Copy the Dart, then modify. Do not rewrite from understanding — models are bad
 
 Port bottom-up so an upper layer never meets a missing dependency — that is when agents tend to invent ad-hoc solutions. While shaping a lower API, read how Flutter's next layer uses it so the interface matches; do not guess.
 
+Code follows the design, never a patch. Before writing code that isn't a straight port, answer what it must do (its essential complexity), how that is said well in code, who owns the logic, and whether the architecture holds it as it is; if it doesn't, stop and improve the architecture first. A window shown at its first frame was first handled inside one platform's host, then moved where Flutter keeps it, the framework, once those questions were asked. `~/.claude/skills/essential-first/SKILL.md` says it at length.
+
 When something does not fit: stop and ask. If a divergence is needed, use a proved pattern (`Handle`, a mixin-as-field, a `Drop` guard) — not a one-off workaround. A silent "seems compatible" change is a bug.
 
 When a port has tests, you can ref to cases from Flutter's matching file under `packages/flutter/test` (`packages/cupertino_ui/test` in `../flutter-packages` for the Cupertino kit) as it's a good resource about expected behavior. While we don't aim at porting all tests if they buy us little value.
