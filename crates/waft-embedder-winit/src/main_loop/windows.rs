@@ -118,6 +118,11 @@ impl<C: EmbedderClient> MainLoop<C> {
     /// A window gained or lost the focus, which may come with its being minimized or restored;
     /// one that gains it has the clipboard looked at.
     pub(super) fn on_focused(&mut self, id: WindowId, focused: bool) {
+        if focused {
+            self.sync_modifiers(None);
+        } else {
+            self.release_all_keys();
+        }
         if let Some(view) = self.view_id_of(id) {
             self.client
                 .view_focus_changed(view_focus::focus_changed(view, focused));

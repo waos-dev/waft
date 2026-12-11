@@ -116,6 +116,10 @@ Embedder implementation references: Flutter's C++ engine under `flutter/engine/s
   Reason: platform — Flutter's tables have no plane for winit, and a made-up code could collide with a real key's.
   Affect: rare keys, such as F25 and up or a key winit cannot name, do nothing.
 
+- Change: modifier reconciliation (`sync_modifiers`) checks winit's unsided `ModifiersState` before pointer, keyboard, menu-close, and focus-gain events (excluding the incoming key's own modifier group) and releases all pressed keys on `WindowEvent::Focused(false)`, where Flutter's macOS `FlutterEmbedderKeyResponder` reconciles sided `NSEvent.modifierFlags` on each event.
+  Reason: platform — winit delivers `ModifiersChanged` and `KeyboardInput` as separate events whose relative order varies by OS and exposes unsided modifier flags; macOS also omits `KeyUp` after `Cmd+Tab`, `Cmd+Space`, or native dialogs take focus.
+  Affect: modifiers never stick across focus loss or system shortcuts, and holding a modifier when clicking into a window synthesizes its primary (left) key cleanly without duplicating a real right-side modifier press.
+
 ## text_input.rs / ime.rs
 
 - Change: a view's text input runs on winit's input method, and the embedder turns its composing text and commits into editing values.
