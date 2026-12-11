@@ -1,16 +1,21 @@
 //! Opening: `NSWorkspace`'s. A link or a file opens in the app Launch Services gives its kind,
 //! asked first (`URLForApplicationToOpenURL:`), so that no app is told from a failure; a file is
-//! revealed in the Finder, selected in its folder (`activateFileViewerSelectingURLs:`). Each call
-//! hands the work on and answers at once.
+//! revealed in the Finder, selected in its folder (`activateFileViewerSelectingURLs:`).
+//!
+//! Each mutating call dispatches onto the main queue so it runs outside winit's active event
+//! handler: activating Finder or another app can synchronously deliver `windowDidResignKey:` or
+//! `applicationDidResignActive:` on the main thread, which would re-enter winit's handler.
 
 use std::path::Path;
 use std::rc::Rc;
 
+use dispatch2::DispatchQueue;
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSArray, NSString, NSURL};
 use waft_embedder::{OpenError, OpenFuture, Opener};
 
 use super::AppKit;
+use crate::answer::answer;
 use crate::file_dialogs::ParentWindows;
 use crate::os::capabilities::SystemOpener;
 
@@ -25,24 +30,40 @@ struct Workspace;
 
 impl Opener for Workspace {
     fn open_link(&self, link: &str) -> OpenFuture {
-        answered(match NSURL::URLWithString(&NSString::from_str(link)) {
-            Some(url) => open(&url),
-            None => Err(OpenError::Failed(format!("{link} is no link"))),
-        })
+        if NSURL::URLWithString(&NSString::from_str(link)).is_none() {
+            return answered(Err(OpenError::Failed(format!("{link} is no link"))));
+        }
+        let link = link.to_owned();
+        on_main_queue(
+            move || match NSURL::URLWithString(&NSString::from_str(&link)) {
+                Some(url) => open(&url),
+                None => Err(OpenError::Failed(format!("{link} is no link"))),
+            },
+        )
     }
 
     fn open_file(&self, path: &Path) -> OpenFuture {
-        answered(match file_url(path) {
-            Ok(url) => open(&url),
-            Err(error) => Err(error),
+        if let Err(error) = file_url(path) {
+            return answered(Err(error));
+        }
+        let path = path.to_path_buf();
+        on_main_queue(move || {
+            let url = file_url(&path)?;
+            open(&url)
         })
     }
 
     fn reveal_file(&self, path: &Path) -> OpenFuture {
-        answered(file_url(path).map(|url| {
+        if let Err(error) = file_url(path) {
+            return answered(Err(error));
+        }
+        let path = path.to_path_buf();
+        on_main_queue(move || {
+            let url = file_url(&path)?;
             NSWorkspace::sharedWorkspace()
                 .activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[url]));
-        }))
+            Ok(())
+        })
     }
 
     fn can_open_link(&self, link: &str) -> Option<bool> {
@@ -84,6 +105,18 @@ fn file_url(path: &Path) -> Result<objc2::rc::Retained<NSURL>, OpenError> {
 
 fn answered(result: Result<(), OpenError>) -> OpenFuture {
     Box::pin(std::future::ready(result))
+}
+
+/// Runs `open` on the next turn of the main queue so AppKit focus notifications cannot re-enter
+/// winit's active event handler.
+fn on_main_queue(open: impl FnOnce() -> Result<(), OpenError> + Send + 'static) -> OpenFuture {
+    let (answer, answered) = answer(Err(OpenError::Failed(
+        "NSWorkspace ended without an answer".to_owned(),
+    )));
+    DispatchQueue::main().exec_async(move || {
+        answer.give(open());
+    });
+    Box::pin(answered)
 }
 
 #[cfg(test)]
