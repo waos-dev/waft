@@ -179,6 +179,7 @@ impl<C: EmbedderClient> MainLoop<C> {
     /// A native menu ran its own event loop and closed: the presses and releases it kept are
     /// sent by what the system says is held down now, and the client is woken.
     pub(super) fn on_menu_closed(&mut self) {
+        self.sync_modifiers(None);
         if let Some(window) = self.pointer.window() {
             let stamp = self.pointer_stamp(window);
             let reports = self.pointer.reconciled(System::pressed_buttons(), stamp);
@@ -195,23 +196,48 @@ impl<C: EmbedderClient> MainLoop<C> {
         }
     }
 
-    /// Sends what one system event made of the pointers, if anything, in one call.
+    /// Sends what one system event made of the pointers, if anything, in one call, after
+    /// synchronizing any modifier key transitions missed while unfocused.
     pub(super) fn send_pointer_reports(
         &mut self,
         reports: impl IntoIterator<Item = PointerReport>,
     ) {
         let reports: Vec<PointerReport> = reports.into_iter().collect();
         if !reports.is_empty() {
+            self.sync_modifiers(None);
             self.client.pointer_reports(reports);
         }
     }
 
-    /// The modifier keys held now, which the next key event and typed text carry.
+    /// Reconciles recorded modifier keys against the OS's authoritative `ModifiersState`
+    /// (Flutter's `syncModifiersIfNeeded`).
+    pub(super) fn sync_modifiers(&mut self, exclude_physical: Option<u64>) {
+        let events = self
+            .keyboard
+            .sync_modifiers(exclude_physical, self.platform.elapsed());
+        self.send_synthesized_keys(events);
+    }
+
+    /// Releases every currently pressed key on OS focus loss so no key sticks across
+    /// `Cmd+Tab`, `Cmd+Space`, or native dialogs.
+    pub(super) fn release_all_keys(&mut self) {
+        let released = self.keyboard.release_all(self.platform.elapsed());
+        self.send_synthesized_keys(released);
+    }
+
+    fn send_synthesized_keys(&mut self, events: Vec<waft_embedder::KeyData>) {
+        for data in events {
+            let _ = self.client.key_data(data);
+        }
+    }
+
+    /// The modifier keys held now, which subsequent pointer and key events reconcile against.
     pub(super) fn on_modifiers_changed(&mut self, modifiers: Modifiers) {
         self.keyboard.set_modifiers(modifiers.state());
     }
 
     pub(super) fn on_keyboard_input(&mut self, id: WindowId, event: &KeyEvent, is_synthetic: bool) {
+        self.sync_modifiers(crate::keyboard::Keyboard::physical_usage(event));
         let Some(data) = self
             .keyboard
             .key_data(event, is_synthetic, self.platform.elapsed())
