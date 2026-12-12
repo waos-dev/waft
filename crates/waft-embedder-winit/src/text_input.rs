@@ -9,8 +9,8 @@
 //!
 //! The framework starts an input again while it is open, at each `show` and each configuration
 //! update, where Flutter's macOS plugin, told to show a field already connected, leaves its input
-//! context active. So the input method stays on: winit drops the composition when it is turned off,
-//! and reports it as `Ime::Disabled`, which the framework takes as the field's connection closed.
+//! context active. So the input method stays on: winit drops any active composition when it is
+//! turned off and reports `Ime::Disabled`.
 
 use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Weak};
