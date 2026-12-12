@@ -10,15 +10,24 @@ use winit::event::Ime;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ImeOutcome {
     None,
-    Closed,
     Value(TextEditingValue),
 }
 
 /// Applies one winit IME event to the last editing state the framework sent.
+///
+/// winit emits `Ime::Disabled` when the OS input method session pauses or switches input sources
+/// (for example macOS switching between Pinyin and ABC); per winit's contract that only clears any
+/// pending preedit text and must not close the field's text input connection or unfocus the field.
 pub(crate) fn apply_ime(value: &TextEditingValue, ime: &Ime) -> ImeOutcome {
     match ime {
         Ime::Enabled => ImeOutcome::None,
-        Ime::Disabled => ImeOutcome::Closed,
+        Ime::Disabled => {
+            if value.composing.is_valid() {
+                ImeOutcome::Value(apply_preedit(value, "", None))
+            } else {
+                ImeOutcome::None
+            }
+        }
         Ime::Preedit(text, cursor) => ImeOutcome::Value(apply_preedit(value, text, *cursor)),
         Ime::Commit(text) => ImeOutcome::Value(apply_commit(value, text)),
         // Only an input method told the surrounding text deletes it, and the embedder tells none.
@@ -167,10 +176,21 @@ mod tests {
     }
 
     #[test]
-    fn disabled_closes_the_connection() {
+    fn disabled_leaves_an_idle_field_open_and_clears_pending_composing() {
+        assert_eq!(apply_ime(&empty_field(), &Ime::Disabled), ImeOutcome::None);
+
+        let composing = TextEditingValue::new()
+            .text("ani")
+            .selection(TextSelection::collapsed(3, TextAffinity::Downstream))
+            .composing(TextRange::new(1, 3));
         assert_eq!(
-            apply_ime(&empty_field(), &Ime::Disabled),
-            ImeOutcome::Closed
+            apply_ime(&composing, &Ime::Disabled),
+            ImeOutcome::Value(
+                TextEditingValue::new()
+                    .text("a")
+                    .selection(TextSelection::collapsed(1, TextAffinity::Downstream))
+                    .composing(TextRange::EMPTY)
+            )
         );
     }
 }

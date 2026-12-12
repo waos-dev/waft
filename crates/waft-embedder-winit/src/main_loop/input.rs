@@ -281,7 +281,6 @@ impl<C: EmbedderClient> MainLoop<C> {
         let view_id = open.view.id();
         match open.host.take_ime(&ime) {
             ImeOutcome::None => {}
-            ImeOutcome::Closed => self.client.text_input_closed(view_id),
             ImeOutcome::Value(value) => self.client.text_input_editing_value(view_id, value),
         }
     }
