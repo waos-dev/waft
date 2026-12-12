@@ -18,9 +18,11 @@
 //! app's run: read only, unless the app asks to write (`FLAG_GRANT_WRITE_URI_PERMISSION`); a save
 //! grants writing to the one document it makes.
 //!
-//! The pickers filter by MIME type alone: a type's extensions become the MIME types Android maps
-//! them to. They take no initial folder the app could name by a path, and no confirming label. A
-//! folder pick is the document tree `ACTION_OPEN_DOCUMENT_TREE` answers (`document_tree`).
+//! The pickers pass each type's explicit `mime_types` through directly without guessing MIME types
+//! from `extensions`: if any requested type leaves `mime_types` empty (for example a custom
+//! extension Android has no MIME type for), the picker widens to `*/*` rather than hiding it. They
+//! take no initial folder the app could name by a path, and no confirming label. A folder pick is
+//! the document tree `ACTION_OPEN_DOCUMENT_TREE` answers (`document_tree`).
 //!
 //! The result arrives on Android's main thread, which only hands the documents' URIs on; they are
 //! opened on the app's thread, as the app awaits them. A future dropped before the result comes
@@ -141,7 +143,7 @@ impl DocumentPickers {
         let writable = options.writable;
         let types = options.types.clone();
         let picked = self.pick(parent, move |env| {
-            let mime_types = mime_types(env, &types)?;
+            let mime_types = open_mime_types(&types);
             let intent = intent(env, "android.intent.action.OPEN_DOCUMENT")?;
             set_type(env, &intent, &mime_types)?;
             if multiple {
@@ -213,11 +215,8 @@ impl FileDialogs for DocumentPickers {
         options: SaveOptions,
     ) -> FileDialogFuture<Option<PickedFile>> {
         let picked = self.pick(parent, move |env| {
-            let mime_types = mime_types(env, &options.types)?;
             let intent = intent(env, "android.intent.action.CREATE_DOCUMENT")?;
-            let mime = mime_types
-                .first()
-                .map_or("application/octet-stream", String::as_str);
+            let mime = save_mime_type(&options.types);
             set_type(env, &intent, &[mime.to_owned()])?;
             if let Some(name) = &options.suggested_name {
                 put_string(env, &intent, "android.intent.extra.TITLE", name)?;
@@ -331,40 +330,32 @@ fn add_flags(env: &mut Env<'_>, intent: &JObject<'_>, flags: jint) -> jni::error
     Ok(())
 }
 
-/// The MIME types `types` name: their own, and those Android maps their extensions to.
-fn mime_types(env: &mut Env<'_>, types: &[FileType]) -> jni::errors::Result<Vec<String>> {
-    let mut mime_types: Vec<String> = types
-        .iter()
-        .flat_map(|kind| kind.mime_types.iter().cloned())
-        .collect();
-    let extensions: Vec<&String> = types.iter().flat_map(|kind| &kind.extensions).collect();
-    if !extensions.is_empty() {
-        let map = env
-            .call_static_method(
-                jni_str!("android/webkit/MimeTypeMap"),
-                jni_str!("getSingleton"),
-                jni_sig!("()Landroid/webkit/MimeTypeMap;"),
-                &[],
-            )?
-            .l()?;
-        for extension in extensions {
-            let extension = env.new_string(extension.trim_start_matches('.'))?;
-            let mime = env
-                .call_method(
-                    &map,
-                    jni_str!("getMimeTypeFromExtension"),
-                    jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
-                    &[JValue::Object(&extension)],
-                )?
-                .l()?;
-            if let Some(mime) = string(env, mime)?
-                && !mime_types.contains(&mime)
-            {
-                mime_types.push(mime);
-            }
+/// The MIME types `types` explicitly declare for `ACTION_OPEN_DOCUMENT`.
+///
+/// Android filters strictly by `FileType::mime_types` without guessing from `extensions`: if any
+/// requested `FileType` leaves `mime_types` empty, returns an empty list so the picker widens to
+/// `*/*` instead of silently hiding that type.
+fn open_mime_types(types: &[FileType]) -> Vec<String> {
+    if types.iter().any(|kind| kind.mime_types.is_empty()) {
+        return Vec::new();
+    }
+    let mut mime_types = Vec::new();
+    for mime in types.iter().flat_map(|kind| &kind.mime_types) {
+        if !mime_types.contains(mime) {
+            mime_types.push(mime.clone());
         }
     }
-    Ok(mime_types)
+    mime_types
+}
+
+/// The first explicit MIME type declared by `types` for `ACTION_CREATE_DOCUMENT`, falling back to
+/// `application/octet-stream` when none is given.
+fn save_mime_type(types: &[FileType]) -> &str {
+    types
+        .iter()
+        .flat_map(|kind| &kind.mime_types)
+        .next()
+        .map_or("application/octet-stream", String::as_str)
 }
 
 pub(crate) fn string(

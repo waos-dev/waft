@@ -106,9 +106,9 @@ Host implementation. Flutter analogue: the engine's Android embedder under
   Reason: platform — a document has no path, and a copy could not be written back.
   Affect: an app writes a picked document in place, and reads a pipe through once.
 
-- Change: the pickers filter by MIME type alone, a type's extensions mapped by `MimeTypeMap`; an initial folder and a confirming label are not taken.
-  Reason: platform — the pickers take MIME types and a content URI, not a path.
-  Affect: a type with extensions Android does not know filters nothing.
+- Change: the pickers pass `FileType::mime_types` through directly without mapping `extensions` through `MimeTypeMap`; if any requested `FileType` leaves `mime_types` empty, the open picker widens to `*/*`. An initial folder and a confirming label are not taken.
+  Reason: platform — Android's pickers filter by MIME type alone, and guessing MIME types from extensions silently hides custom extensions (such as `.wapk`) whenever mixed with a system-known extension.
+  Affect: a caller that wants MIME filtering on Android sets `mime_types` on each `FileType`; leaving `mime_types` empty on any type lets the user pick any file.
 
 - Change: a folder pick is the document tree `ACTION_OPEN_DOCUMENT_TREE` answers, its permission taken as persistable, as a `FolderHandle` over `DocumentsContract`: listed by its children, a child file opened as a picked document is, a child folder as another handle, and files and folders made by `createDocument` when writable; `file_selector_android` answers no folder there.
   Reason: platform — a document tree has no path, and its documents are reached through the provider alone.
