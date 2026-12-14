@@ -2029,6 +2029,7 @@ impl RenderBox for RenderPointerListener {
                 }
             }
             PointerEvent::Scroll(_)
+            | PointerEvent::ScrollMomentum(_)
             | PointerEvent::ScrollInertiaCancel(_)
             | PointerEvent::Scale(_) => {
                 if let Some(callback) = self.get(app).on_pointer_signal.clone() {

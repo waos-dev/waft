@@ -123,6 +123,17 @@ pub enum PointerDeviceKind {
     Unknown,
 }
 
+/// Phase of OS-driven scroll momentum after fingers leave a trackpad.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum ScrollMomentumPhase {
+    Started,
+    #[default]
+    Moved,
+    Ended,
+    Cancelled,
+}
+
 /// The kind of pointer signal event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PointerSignalKind {
@@ -131,6 +142,9 @@ pub enum PointerSignalKind {
 
     /// A pointer-generated scroll (e.g., mouse wheel or trackpad scroll).
     Scroll,
+
+    /// OS-generated scroll momentum after fingers leave a trackpad.
+    ScrollMomentum,
 
     /// A pointer-generated scroll-inertia cancel.
     ScrollInertiaCancel,
@@ -306,10 +320,16 @@ pub struct PointerData {
     /// The amount to scroll in the x direction, in physical pixels.
     pub scroll_delta_x: f64,
 
-    /// For events with signalKind of [`PointerSignalKind::Scroll`]:
+    /// For events with signalKind of [`PointerSignalKind::Scroll`] or
+    /// [`PointerSignalKind::ScrollMomentum`]:
     ///
     /// The amount to scroll in the y direction, in physical pixels.
     pub scroll_delta_y: f64,
+
+    /// For events with signalKind of [`PointerSignalKind::ScrollMomentum`]:
+    ///
+    /// The OS momentum phase (started, moved, ended, or cancelled).
+    pub scroll_momentum_phase: ScrollMomentumPhase,
 
     /// For events with change of [`PointerChange::PanZoomUpdate`]:
     ///
@@ -379,6 +399,7 @@ impl Default for PointerData {
             platform_data: 0,
             scroll_delta_x: 0.0,
             scroll_delta_y: 0.0,
+            scroll_momentum_phase: ScrollMomentumPhase::Moved,
             pan_x: 0.0,
             pan_y: 0.0,
             pan_delta_x: 0.0,

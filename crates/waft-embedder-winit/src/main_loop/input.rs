@@ -134,8 +134,9 @@ impl<C: EmbedderClient> MainLoop<C> {
                 self.trackpad.scrolled(phase, delta, scale, at, stamp)
             }
             ScrollSource::Momentum => {
-                self.trackpad.momentum(phase, Instant::now());
-                None
+                let at = self.pointer.position();
+                self.trackpad
+                    .momentum(phase, delta, scale, at, stamp, Instant::now())
             }
             _ => self.pointer.scrolled(delta, scale, stamp),
         };

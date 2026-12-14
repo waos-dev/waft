@@ -4,7 +4,9 @@
 
 use std::time::Duration;
 
-use crate::{PointerChange, PointerData, PointerDeviceKind, PointerSignalKind, ViewId};
+use crate::{
+    PointerChange, PointerData, PointerDeviceKind, PointerSignalKind, ScrollMomentumPhase, ViewId,
+};
 
 /// What a host saw one pointing device do, as the system reported it.
 ///
@@ -65,6 +67,13 @@ pub enum ReportedChange {
     /// A wheel or a trackpad scrolled by `delta`, in physical pixels, positive towards the
     /// content's end.
     Scroll { delta: [f64; 2] },
+
+    /// OS-driven scroll momentum after fingers left the trackpad, in physical pixels positive
+    /// towards the content's end, along with the momentum `phase`.
+    ScrollMomentum {
+        delta: [f64; 2],
+        phase: ScrollMomentumPhase,
+    },
 
     /// A touch stopped the system's own scrolling momentum.
     ScrollInertiaCancel,
@@ -172,6 +181,12 @@ impl ReportedChange {
             ReportedChange::Scroll { delta } => {
                 data.signal_kind = Some(PointerSignalKind::Scroll);
                 [data.scroll_delta_x, data.scroll_delta_y] = delta;
+                (PointerChange::Hover, 0)
+            }
+            ReportedChange::ScrollMomentum { delta, phase } => {
+                data.signal_kind = Some(PointerSignalKind::ScrollMomentum);
+                [data.scroll_delta_x, data.scroll_delta_y] = delta;
+                data.scroll_momentum_phase = phase;
                 (PointerChange::Hover, 0)
             }
             ReportedChange::ScrollInertiaCancel => {

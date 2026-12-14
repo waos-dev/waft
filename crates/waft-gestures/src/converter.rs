@@ -8,7 +8,7 @@ use crate::events::{
     K_PRIMARY_BUTTON, PointerAddedEvent, PointerCancelEvent, PointerDownEvent, PointerEvent,
     PointerHoverEvent, PointerMoveEvent, PointerPanZoomEndEvent, PointerPanZoomStartEvent,
     PointerPanZoomUpdateEvent, PointerRemovedEvent, PointerScaleEvent, PointerScrollEvent,
-    PointerScrollInertiaCancelEvent, PointerUpEvent,
+    PointerScrollInertiaCancelEvent, PointerScrollMomentumEvent, PointerUpEvent,
 };
 
 /// Add [`K_PRIMARY_BUTTON`] to `buttons` when a pointer of certain devices is
@@ -290,6 +290,27 @@ impl PointerEventConverter {
                         scroll_delta,
                         embedder_id: datum.embedder_id,
                         ..PointerScrollEvent::default()
+                    }))
+                }
+                PointerSignalKind::ScrollMomentum => {
+                    if !datum.scroll_delta_x.is_finite()
+                        || !datum.scroll_delta_y.is_finite()
+                        || device_pixel_ratio <= 0.0
+                    {
+                        return None;
+                    }
+                    let scroll_delta = Offset::new(datum.scroll_delta_x, datum.scroll_delta_y)
+                        / device_pixel_ratio;
+                    Some(PointerEvent::ScrollMomentum(PointerScrollMomentumEvent {
+                        view_id: datum.view_id,
+                        time_stamp,
+                        kind,
+                        device: datum.device,
+                        position,
+                        scroll_delta,
+                        phase: datum.scroll_momentum_phase,
+                        embedder_id: datum.embedder_id,
+                        ..PointerScrollMomentumEvent::default()
                     }))
                 }
                 PointerSignalKind::ScrollInertiaCancel => Some(PointerEvent::ScrollInertiaCancel(

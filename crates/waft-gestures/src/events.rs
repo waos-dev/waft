@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use waft_embedder::{Matrix4, Offset, PointerDeviceKind, ViewId};
+use waft_embedder::{Matrix4, Offset, PointerDeviceKind, ScrollMomentumPhase, ViewId};
 use waft_foundation::ValueChanged;
 
 use crate::constants::{
@@ -370,6 +370,21 @@ pointer_event_struct! {
 }
 
 pointer_event_struct! {
+    /// OS-driven scroll momentum following a trackpad gesture.
+    pub struct PointerScrollMomentumEvent {
+        /// The amount to scroll, in logical pixels.
+        pub scroll_delta: Offset = Offset::ZERO,
+        /// The OS momentum phase (started, moved, ended, or cancelled).
+        pub phase: ScrollMomentumPhase = ScrollMomentumPhase::Moved,
+    }
+    down = false,
+    pressure = 1.0,
+    distance = 0.0,
+    buttons = 0,
+    kind = PointerDeviceKind::Trackpad,
+}
+
+pointer_event_struct! {
     /// The pointer issued a scroll-inertia cancel event.
     pub struct PointerScrollInertiaCancelEvent {}
     down = false,
@@ -467,6 +482,7 @@ macro_rules! with_variant {
             PointerEvent::Up($e) => $body,
             PointerEvent::Cancel($e) => $body,
             PointerEvent::Scroll($e) => $body,
+            PointerEvent::ScrollMomentum($e) => $body,
             PointerEvent::ScrollInertiaCancel($e) => $body,
             PointerEvent::Scale($e) => $body,
             PointerEvent::PanZoomStart($e) => $body,
@@ -490,6 +506,7 @@ macro_rules! map_variant {
             PointerEvent::Up($e) => PointerEvent::Up($body),
             PointerEvent::Cancel($e) => PointerEvent::Cancel($body),
             PointerEvent::Scroll($e) => PointerEvent::Scroll($body),
+            PointerEvent::ScrollMomentum($e) => PointerEvent::ScrollMomentum($body),
             PointerEvent::ScrollInertiaCancel($e) => PointerEvent::ScrollInertiaCancel($body),
             PointerEvent::Scale($e) => PointerEvent::Scale($body),
             PointerEvent::PanZoomStart($e) => PointerEvent::PanZoomStart($body),
@@ -576,6 +593,8 @@ pub enum PointerEvent {
     Cancel(PointerCancelEvent),
     /// [`PointerScrollEvent`].
     Scroll(PointerScrollEvent),
+    /// [`PointerScrollMomentumEvent`].
+    ScrollMomentum(PointerScrollMomentumEvent),
     /// [`PointerScrollInertiaCancelEvent`].
     ScrollInertiaCancel(PointerScrollInertiaCancelEvent),
     /// [`PointerScaleEvent`].

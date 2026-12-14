@@ -7,15 +7,20 @@
 use std::time::Duration;
 
 use objc2_foundation::NSSet;
-use objc2_ui_kit::{UITouch, UITouchPhase, UITouchType, UIView};
+use objc2_ui_kit::{UIEvent, UITouch, UITouchPhase, UITouchType, UIView};
 use waft_embedder::{Contact, PointerDeviceKind, PointerReport, ReportedChange, ViewId};
 
 /// Flutter's `kPrimaryButton`, which a finger or a pen touching the screen holds.
 const PRIMARY_BUTTON: i64 = 1;
 
 /// What `touches`, on `ui_view`, the view numbered `view`'s, did, each in its own phase.
+///
+/// For `Moved` touches, expands `UIEvent::coalescedTouchesForTouch` so high-rate 120Hz/240Hz
+/// finger and Apple Pencil trajectories arrive without dropping intermediate samples, preserving
+/// the primary `UITouch` address as the stable `device` ID across every coalesced sample.
 pub(crate) fn reports_of(
     touches: &NSSet<UITouch>,
+    event: Option<&UIEvent>,
     ui_view: &UIView,
     view: ViewId,
 ) -> Vec<PointerReport> {
@@ -24,23 +29,43 @@ pub(crate) fn reports_of(
         .map_or(1.0, |window| window.screen().scale());
     let mut reports = Vec::new();
     for touch in touches.iter() {
-        let report = |change| report_of(&touch, ui_view, view, scale, change);
+        let device = std::ptr::from_ref(&*touch) as i64;
+        let report =
+            |sample: &UITouch, change| report_of(sample, device, ui_view, view, scale, change);
         match touch.phase() {
-            UITouchPhase::Began => reports.push(report(ReportedChange::Down {
-                buttons: PRIMARY_BUTTON,
-            })),
-            UITouchPhase::Moved | UITouchPhase::Stationary => {
-                reports.push(report(ReportedChange::Move {
+            UITouchPhase::Began => reports.push(report(
+                &touch,
+                ReportedChange::Down {
                     buttons: PRIMARY_BUTTON,
-                }))
+                },
+            )),
+            UITouchPhase::Moved => {
+                let change = ReportedChange::Move {
+                    buttons: PRIMARY_BUTTON,
+                };
+                if let Some(coalesced) = event.and_then(|ev| ev.coalescedTouchesForTouch(&touch))
+                    && !coalesced.is_empty()
+                {
+                    for sample in coalesced.iter() {
+                        reports.push(report(&sample, change));
+                    }
+                } else {
+                    reports.push(report(&touch, change));
+                }
             }
+            UITouchPhase::Stationary => reports.push(report(
+                &touch,
+                ReportedChange::Move {
+                    buttons: PRIMARY_BUTTON,
+                },
+            )),
             UITouchPhase::Ended => {
-                reports.push(report(ReportedChange::Up { buttons: 0 }));
-                reports.push(report(ReportedChange::Remove));
+                reports.push(report(&touch, ReportedChange::Up { buttons: 0 }));
+                reports.push(report(&touch, ReportedChange::Remove));
             }
             UITouchPhase::Cancelled => {
-                reports.push(report(ReportedChange::Cancel { buttons: 0 }));
-                reports.push(report(ReportedChange::Remove));
+                reports.push(report(&touch, ReportedChange::Cancel { buttons: 0 }));
+                reports.push(report(&touch, ReportedChange::Remove));
             }
             _ => {}
         }
@@ -50,6 +75,7 @@ pub(crate) fn reports_of(
 
 fn report_of(
     touch: &UITouch,
+    device: i64,
     ui_view: &UIView,
     view: ViewId,
     scale: f64,
@@ -59,8 +85,7 @@ fn report_of(
     PointerReport {
         view_id: view,
         time_stamp: Duration::from_secs_f64(touch.timestamp().max(0.0)),
-        // Flutter's device is the touch's address, which UIKit keeps for one touch's life.
-        device: std::ptr::from_ref(touch) as i64,
+        device,
         kind: kind_of(touch),
         position: [location.x * scale, location.y * scale],
         change,

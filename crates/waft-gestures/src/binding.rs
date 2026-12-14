@@ -224,6 +224,7 @@ impl GestureBinding {
             PointerEvent::Down(_)
                 | PointerEvent::Hover(_)
                 | PointerEvent::Scroll(_)
+                | PointerEvent::ScrollMomentum(_)
                 | PointerEvent::ScrollInertiaCancel(_)
                 | PointerEvent::Scale(_)
                 | PointerEvent::PanZoomStart(_)
@@ -353,7 +354,10 @@ impl HitTestTarget for Handle<GestureBinding> {
             arena.sweep(app, event.pointer());
         } else if matches!(
             event,
-            PointerEvent::Scroll(_) | PointerEvent::ScrollInertiaCancel(_) | PointerEvent::Scale(_)
+            PointerEvent::Scroll(_)
+                | PointerEvent::ScrollMomentum(_)
+                | PointerEvent::ScrollInertiaCancel(_)
+                | PointerEvent::Scale(_)
         ) {
             this.pointer_signal_resolver(app).resolve(app);
         }

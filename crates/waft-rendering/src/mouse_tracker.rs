@@ -612,7 +612,10 @@ impl MouseTracker {
 fn is_signal_event(event: &PointerEvent) -> bool {
     matches!(
         event,
-        PointerEvent::Scroll(_) | PointerEvent::ScrollInertiaCancel(_) | PointerEvent::Scale(_)
+        PointerEvent::Scroll(_)
+            | PointerEvent::ScrollMomentum(_)
+            | PointerEvent::ScrollInertiaCancel(_)
+            | PointerEvent::Scale(_)
     )
 }
 

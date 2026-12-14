@@ -149,6 +149,7 @@ pub use platform::{
 pub use png::encode_png;
 pub use pointer::{
     PointerChange, PointerData, PointerDataPacket, PointerDeviceKind, PointerSignalKind,
+    ScrollMomentumPhase,
 };
 pub use pointer_data_packet_converter::PointerDataPacketConverter;
 pub use pointer_report::{Contact, PointerReport, ReportedChange};

@@ -14,7 +14,9 @@
 use std::f64::consts::PI;
 use std::time::{Duration, Instant};
 
-use waft_embedder::{Contact, PointerDeviceKind, PointerReport, ReportedChange};
+use waft_embedder::{
+    Contact, PointerDeviceKind, PointerReport, ReportedChange, ScrollMomentumPhase,
+};
 use winit::event::{MouseScrollDelta, TouchPhase};
 
 use crate::pointer::PointerStamp;
@@ -105,14 +107,36 @@ impl Trackpad {
         })
     }
 
-    /// The system's momentum after the fingers lifted, in `phase`, at `now`. The framework does not
-    /// hear it, since it makes its own fling; a move marks when a touch stops that fling. Its start
-    /// does not, as Flutter waits for the first change: macOS can report a touch between the two
-    /// in low power mode.
-    pub(crate) fn momentum(&mut self, phase: TouchPhase, now: Instant) {
+    /// The system's momentum after the fingers lifted, in `phase`, at `now`. Waft's own
+    /// `Scrollable` ignores `ScrollMomentum` (it simulates its own fling), while embedders such as
+    /// WaOS forward it directly to guests that rely on native OS inertia.
+    pub(crate) fn momentum(
+        &mut self,
+        phase: TouchPhase,
+        delta: MouseScrollDelta,
+        scale: f64,
+        at: [f64; 2],
+        stamp: PointerStamp,
+        now: Instant,
+    ) -> Option<PointerReport> {
         if phase == TouchPhase::Moved {
             self.momentum_moved_at = Some(now);
         }
+        let pan = pan_of(delta, scale);
+        let scroll_phase = match phase {
+            TouchPhase::Started => ScrollMomentumPhase::Started,
+            TouchPhase::Moved => ScrollMomentumPhase::Moved,
+            TouchPhase::Ended => ScrollMomentumPhase::Ended,
+            TouchPhase::Cancelled => ScrollMomentumPhase::Cancelled,
+        };
+        report(
+            ReportedChange::ScrollMomentum {
+                delta: [-pan[0], -pan[1]],
+                phase: scroll_phase,
+            },
+            at,
+            stamp,
+        )
     }
 
     /// Fingers came down on the trackpad at `touched_at`, with the mouse at `at`: Flutter's
@@ -390,8 +414,15 @@ mod tests {
         assert_eq!(totals(fixture.pinch(TouchPhase::Moved, f64::NAN)).1, 1.0);
     }
     impl Fixture {
-        fn momentum(&mut self, phase: TouchPhase, now: Instant) {
-            self.trackpad.momentum(phase, now);
+        fn momentum(&mut self, phase: TouchPhase, now: Instant) -> Option<PointerReport> {
+            self.trackpad.momentum(
+                phase,
+                MouseScrollDelta::PixelDelta(PhysicalPosition::new(0.0, 0.0)),
+                2.0,
+                AT,
+                stamp(),
+                now,
+            )
         }
 
         fn touch(&mut self, touched_at: Instant, at: [f64; 2]) -> Option<PointerReport> {
@@ -469,5 +500,37 @@ mod tests {
         fixture.pinch(TouchPhase::Started, 0.0);
         fixture.pinch(TouchPhase::Ended, 0.0);
         assert!(fixture.touch(moved_at, AT).is_some());
+    }
+
+    #[test]
+    fn momentum_emits_scroll_momentum_with_viewport_sign_and_phase() {
+        let mut fixture = Fixture::default();
+        let now = Instant::now();
+        let rep = fixture
+            .trackpad
+            .momentum(
+                TouchPhase::Moved,
+                MouseScrollDelta::PixelDelta(PhysicalPosition::new(4.0, -12.0)),
+                2.0,
+                AT,
+                stamp(),
+                now,
+            )
+            .unwrap();
+        assert_eq!(
+            rep.change,
+            ReportedChange::ScrollMomentum {
+                delta: [-4.0, 12.0],
+                phase: ScrollMomentumPhase::Moved,
+            }
+        );
+        let ended = fixture.momentum(TouchPhase::Ended, now).unwrap();
+        assert_eq!(
+            ended.change,
+            ReportedChange::ScrollMomentum {
+                delta: [0.0, 0.0],
+                phase: ScrollMomentumPhase::Ended,
+            }
+        );
     }
 }

@@ -339,6 +339,7 @@ impl PointerDataPacketConverter {
                 }
             },
             PointerSignalKind::Scroll
+            | PointerSignalKind::ScrollMomentum
             | PointerSignalKind::ScrollInertiaCancel
             | PointerSignalKind::Scale => {
                 // Makes sure we have an existing pointer

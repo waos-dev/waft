@@ -36,23 +36,23 @@ define_class!(
         }
 
         #[unsafe(method(touchesBegan:withEvent:))]
-        fn touches_began(&self, touches: &NSSet<UITouch>, _event: Option<&UIEvent>) {
-            self.hand_on(touches);
+        fn touches_began(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
+            self.hand_on(touches, event);
         }
 
         #[unsafe(method(touchesMoved:withEvent:))]
-        fn touches_moved(&self, touches: &NSSet<UITouch>, _event: Option<&UIEvent>) {
-            self.hand_on(touches);
+        fn touches_moved(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
+            self.hand_on(touches, event);
         }
 
         #[unsafe(method(touchesEnded:withEvent:))]
-        fn touches_ended(&self, touches: &NSSet<UITouch>, _event: Option<&UIEvent>) {
-            self.hand_on(touches);
+        fn touches_ended(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
+            self.hand_on(touches, event);
         }
 
         #[unsafe(method(touchesCancelled:withEvent:))]
-        fn touches_cancelled(&self, touches: &NSSet<UITouch>, _event: Option<&UIEvent>) {
-            self.hand_on(touches);
+        fn touches_cancelled(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
+            self.hand_on(touches, event);
         }
     }
 );
@@ -68,9 +68,9 @@ impl WaftView {
         this
     }
 
-    /// Hands the host what `touches` did, each in its own phase.
-    fn hand_on(&self, touches: &NSSet<UITouch>) {
-        let reports = crate::touches::reports_of(touches, self, self.ivars().view);
+    /// Hands the host what `touches` did, each in its own phase (including coalesced move samples).
+    fn hand_on(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
+        let reports = crate::touches::reports_of(touches, event, self, self.ivars().view);
         if !reports.is_empty() {
             deliver(HostEvent::Pointer(reports));
         }
