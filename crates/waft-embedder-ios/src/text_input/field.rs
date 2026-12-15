@@ -34,8 +34,8 @@ use objc2_ui_kit::{
     UIPasteboard, UIResponder, UIReturnKeyType, UITextAutocapitalizationType,
     UITextAutocorrectionType, UITextContentType, UITextInput, UITextInputDelegate,
     UITextInputStringTokenizer, UITextInputTokenizer, UITextInputTraits, UITextLayoutDirection,
-    UITextPosition, UITextRange, UITextSelectionRect, UITextSmartDashesType,
-    UITextSmartQuotesType, UITextSpellCheckingType, UITextStorageDirection, UIView,
+    UITextPosition, UITextRange, UITextSelectionRect, UITextSmartDashesType, UITextSmartQuotesType,
+    UITextSpellCheckingType, UITextStorageDirection, UIView,
 };
 use waft_embedder::{
     Matrix4, Offset, Rect, SelectionRect, TextAffinity, TextDirection, TextEditingValue, TextRange,
