@@ -101,10 +101,11 @@ pub use embedder::IosEmbedder;
 #[cfg(all(target_os = "ios", feature = "test-support"))]
 #[doc(hidden)]
 pub mod test_support {
-    use objc2::MainThreadMarker;
     use objc2::rc::Retained;
+    use objc2::runtime::Sel;
+    use objc2::{MainThreadMarker, msg_send, sel};
     use objc2_foundation::{NSRange, NSString};
-    use objc2_ui_kit::{UIKeyInput, UITextInput};
+    use objc2_ui_kit::{UIKeyInput, UIPasteboard, UITextInput};
     use waft_embedder::{TextEditingValue, TextInputAction, TextInputConfiguration, ViewId};
 
     use crate::host::{HostEvent, take_waiting};
@@ -163,6 +164,79 @@ pub mod test_support {
                 .textInRange(&range)
                 .map(|text| text.to_string())
                 .unwrap_or_default()
+        }
+
+        pub fn can_paste(&self) -> bool {
+            self.can_perform(sel!(paste:))
+        }
+
+        pub fn can_copy(&self) -> bool {
+            self.can_perform(sel!(copy:))
+        }
+
+        pub fn can_cut(&self) -> bool {
+            self.can_perform(sel!(cut:))
+        }
+
+        pub fn can_select_all(&self) -> bool {
+            self.can_perform(sel!(selectAll:))
+        }
+
+        pub fn paste(&self) {
+            #[allow(unsafe_code)]
+            unsafe {
+                let _: () = msg_send![&*self.0, paste: Option::<&objc2::runtime::AnyObject>::None];
+            }
+        }
+
+        pub fn copy(&self) {
+            #[allow(unsafe_code)]
+            unsafe {
+                let _: () = msg_send![&*self.0, copy: Option::<&objc2::runtime::AnyObject>::None];
+            }
+        }
+
+        pub fn cut(&self) {
+            #[allow(unsafe_code)]
+            unsafe {
+                let _: () = msg_send![&*self.0, cut: Option::<&objc2::runtime::AnyObject>::None];
+            }
+        }
+
+        pub fn select_all(&self) {
+            #[allow(unsafe_code)]
+            unsafe {
+                let _: () =
+                    msg_send![&*self.0, selectAll: Option::<&objc2::runtime::AnyObject>::None];
+            }
+        }
+
+        pub fn set_pasteboard_text(text: Option<&str>) {
+            #[allow(unsafe_code)]
+            unsafe {
+                let text = text.map(NSString::from_str);
+                UIPasteboard::generalPasteboard().setString(text.as_deref());
+            }
+        }
+
+        pub fn pasteboard_text() -> Option<String> {
+            #[allow(unsafe_code)]
+            unsafe {
+                UIPasteboard::generalPasteboard()
+                    .string()
+                    .map(|text| text.to_string())
+            }
+        }
+
+        fn can_perform(&self, action: Sel) -> bool {
+            #[allow(unsafe_code)]
+            unsafe {
+                msg_send![
+                    &*self.0,
+                    canPerformAction: action,
+                    withSender: Option::<&objc2::runtime::AnyObject>::None
+                ]
+            }
         }
     }
 

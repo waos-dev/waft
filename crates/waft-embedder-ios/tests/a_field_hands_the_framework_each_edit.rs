@@ -88,6 +88,34 @@ fn main() {
     assert!(!field.takes_new_line(), "no new line goes in");
     assert_eq!(heard(), [Heard::Action(TextInputAction::Send)]);
 
+    // Paste, copy, cut and select all route through the general pasteboard and standard edits.
+    let field = Field::new(main_thread);
+    field.set_state(
+        &TextEditingValue::new()
+            .text("hello world")
+            .selection(TextSelection::new(6, 11)),
+    );
+    assert!(field.can_copy());
+    assert!(field.can_cut());
+    assert!(field.can_select_all());
+    field.copy();
+    assert_eq!(Field::pasteboard_text().as_deref(), Some("world"));
+    assert!(field.can_paste());
+
+    field.set_state(
+        &TextEditingValue::new()
+            .text("hi ")
+            .selection(TextSelection::collapsed(3, TextAffinity::Downstream)),
+    );
+    field.paste();
+    assert_eq!(heard(), [value("hi world", 8, 8, TextRange::EMPTY)]);
+
+    field.select_all();
+    assert_eq!(heard(), [value("hi world", 0, 8, TextRange::EMPTY)]);
+    field.cut();
+    assert_eq!(Field::pasteboard_text().as_deref(), Some("hi world"));
+    assert_eq!(heard(), [value("", 0, 0, TextRange::EMPTY)]);
+
     println!("a field hands the framework each edit: ok");
 }
 

@@ -21,9 +21,9 @@
 use std::cell::{Cell, RefCell};
 
 use objc2::rc::{Retained, Weak};
-use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
+use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{
-    DefinedClass, MainThreadMarker, MainThreadOnly, Message, available, define_class, msg_send,
+    DefinedClass, MainThreadMarker, MainThreadOnly, Message, available, define_class, msg_send, sel,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
@@ -31,11 +31,11 @@ use objc2_foundation::{
 };
 use objc2_ui_kit::{
     NSWritingDirection, UIInputViewController, UIKeyInput, UIKeyboardAppearance, UIKeyboardType,
-    UIResponder, UIReturnKeyType, UITextAutocapitalizationType, UITextAutocorrectionType,
-    UITextContentType, UITextInput, UITextInputDelegate, UITextInputStringTokenizer,
-    UITextInputTokenizer, UITextInputTraits, UITextLayoutDirection, UITextPosition, UITextRange,
-    UITextSelectionRect, UITextSmartDashesType, UITextSmartQuotesType, UITextSpellCheckingType,
-    UITextStorageDirection, UIView,
+    UIPasteboard, UIResponder, UIReturnKeyType, UITextAutocapitalizationType,
+    UITextAutocorrectionType, UITextContentType, UITextInput, UITextInputDelegate,
+    UITextInputStringTokenizer, UITextInputTokenizer, UITextInputTraits, UITextLayoutDirection,
+    UITextPosition, UITextRange, UITextSelectionRect, UITextSmartDashesType,
+    UITextSmartQuotesType, UITextSpellCheckingType, UITextStorageDirection, UIView,
 };
 use waft_embedder::{
     Matrix4, Offset, Rect, SelectionRect, TextAffinity, TextDirection, TextEditingValue, TextRange,
@@ -105,6 +105,70 @@ define_class!(
         #[unsafe(method_id(inputViewController))]
         fn input_view_controller(&self) -> Option<Retained<UIInputViewController>> {
             self.input_view_controller_now()
+        }
+
+        /// Flutter's `canPerformAction:withSender:` for `UIResponderStandardEditActions`
+        /// (keyboard shortcut bar and edit actions on iPadOS/iOS).
+        #[unsafe(method(canPerformAction:withSender:))]
+        fn can_perform_action_with_sender(&self, action: Sel, sender: Option<&AnyObject>) -> bool {
+            if action == sel!(paste:) || action == sel!(pasteAndMatchStyle:) {
+                // SAFETY: `hasStrings` checks only the general pasteboard's type metadata.
+                unsafe { UIPasteboard::generalPasteboard().hasStrings() }
+            } else if action == sel!(copy:) || action == sel!(cut:) {
+                !self.ivars().traits.borrow().secure_text_entry
+                    && self.selected_string().length() > 0
+            } else if action == sel!(delete:) {
+                self.selected_string().length() > 0
+            } else if action == sel!(selectAll:) {
+                self.ivars().text.length() > 0
+            } else {
+                // SAFETY: the super call of the method overridden here.
+                unsafe { msg_send![super(self), canPerformAction: action, withSender: sender] }
+            }
+        }
+
+        #[unsafe(method(cut:))]
+        fn cut(&self, _sender: Option<&AnyObject>) {
+            let selected = self.selected_string();
+            if selected.length() > 0 {
+                // SAFETY: writing plain text to the general pasteboard on the main thread.
+                unsafe { UIPasteboard::generalPasteboard().setString(Some(&selected)) };
+            }
+            self.replace(self.ivars().selected.get(), &NSString::new());
+        }
+
+        #[unsafe(method(copy:))]
+        fn copy(&self, _sender: Option<&AnyObject>) {
+            let selected = self.selected_string();
+            if selected.length() > 0 {
+                // SAFETY: writing plain text to the general pasteboard on the main thread.
+                unsafe { UIPasteboard::generalPasteboard().setString(Some(&selected)) };
+            }
+        }
+
+        #[unsafe(method(paste:))]
+        fn paste(&self, _sender: Option<&AnyObject>) {
+            self.paste_from_pasteboard();
+        }
+
+        #[unsafe(method(pasteAndMatchStyle:))]
+        fn paste_and_match_style(&self, _sender: Option<&AnyObject>) {
+            self.paste_from_pasteboard();
+        }
+
+        #[unsafe(method(delete:))]
+        fn delete(&self, _sender: Option<&AnyObject>) {
+            self.replace(self.ivars().selected.get(), &NSString::new());
+        }
+
+        #[unsafe(method(selectAll:))]
+        fn select_all(&self, _sender: Option<&AnyObject>) {
+            if !self.ivars().traits.borrow().enable_interactive_selection {
+                return;
+            }
+            let length = self.ivars().text.length();
+            self.set_selected_local(NSRange::new(0, length));
+            self.update_editing_state();
         }
     }
 
@@ -537,6 +601,20 @@ impl WaftTextField {
 
     fn text_content_type_now(&self) -> Retained<UITextContentType> {
         self.ivars().traits.borrow().text_content_type.clone()
+    }
+
+    fn selected_string(&self) -> Retained<NSString> {
+        let text = &self.ivars().text;
+        let range = clamp_range(self.ivars().selected.get(), text.length());
+        text.substringWithRange(range)
+    }
+
+    fn paste_from_pasteboard(&self) {
+        // SAFETY: reading plain text from the general pasteboard on the main thread.
+        let text = unsafe { UIPasteboard::generalPasteboard().string() };
+        if let Some(text) = text {
+            self.insert(&text);
+        }
     }
 
     fn text_in_range_now(&self, range: &UITextRange) -> Option<Retained<NSString>> {
