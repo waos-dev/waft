@@ -123,10 +123,10 @@ impl TextInputHost for IosTextInput {
         self.remove_leaving_fields();
     }
 
-    /// Flutter's `updateConfig:`.
+    /// Updates the active field's traits in place.
     fn update_config(&self, configuration: &TextInputConfiguration) {
         if let Some(field) = self.field() {
-            field.update_secure_text_entry(configuration.obscure_text);
+            field.update_traits(Traits::of(configuration));
         }
     }
 

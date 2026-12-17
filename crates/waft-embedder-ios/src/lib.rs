@@ -134,6 +134,11 @@ pub mod test_support {
             self.0.configure(Traits::of(configuration));
         }
 
+        /// Updates the active field's configuration in place.
+        pub fn update_config(&self, configuration: &TextInputConfiguration) {
+            self.0.update_traits(Traits::of(configuration));
+        }
+
         pub fn set_state(&self, value: &TextEditingValue) {
             self.0.set_text_input_state(value);
         }

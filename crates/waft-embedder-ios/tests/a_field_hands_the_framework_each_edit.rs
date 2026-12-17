@@ -129,6 +129,19 @@ fn main() {
     );
     assert_eq!(heard(), [Heard::Action(TextInputAction::Newline)]);
 
+    // Updating configuration in place refreshes Return-key behavior immediately.
+    field.update_config(
+        &TextInputConfiguration::builder()
+            .input_type(TextInputType::MULTILINE)
+            .input_action(TextInputAction::Unspecified)
+            .build(),
+    );
+    assert!(
+        !field.takes_new_line(),
+        "multiline Unspecified field must not mutate buffer with newline"
+    );
+    assert_eq!(heard(), [Heard::Action(TextInputAction::Unspecified)]);
+
     // Paste, copy, cut and select all route through the general pasteboard and standard edits.
     let field = Field::new(main_thread);
     field.set_state(

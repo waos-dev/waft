@@ -277,14 +277,31 @@ final class WaftTextInput extends View {
                 return delete(false);
             case KeyEvent.KEYCODE_ENTER:
             case KeyEvent.KEYCODE_NUMPAD_ENTER:
-                if ((field.inputType & InputType.TYPE_TEXT_FLAG_MULTI_LINE) == 0) {
-                    onEditorAction(view, field.imeOptions & EditorInfo.IME_MASK_ACTION);
+                int action = configuredAction();
+                if (!insertsNewline()) {
+                    onEditorAction(view, action);
                     return true;
                 }
+                onEditorAction(view, action);
                 return insert(event.getUnicodeChar());
             default:
                 return insert(event.getUnicodeChar());
         }
+    }
+
+    private int configuredAction() {
+        return field != null ? (field.imeOptions & EditorInfo.IME_MASK_ACTION) : EditorInfo.IME_ACTION_UNSPECIFIED;
+    }
+
+    /**
+     * Only a multiline field configured with `TextInputAction::Newline` (mapped to
+     * `IME_ACTION_NONE`) inserts `"\n"` into the native buffer; every other Return delivers its
+     * configured editor action without mutating the buffer.
+     */
+    private boolean insertsNewline() {
+        return field != null
+                && (field.inputType & InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0
+                && configuredAction() == EditorInfo.IME_ACTION_NONE;
     }
 
     private boolean moveAcross(boolean left, boolean extend) {
@@ -436,6 +453,20 @@ final class WaftTextInput extends View {
             boolean set = super.setSelection(start, end);
             endBatchEdit();
             return set;
+        }
+
+        /**
+         * Intercepts single-newline commits from soft keyboards when the field does not insert
+         * newlines, routing them as the field's configured editor action instead of mutating the
+         * buffer.
+         */
+        @Override
+        public boolean commitText(CharSequence text, int newCursorPosition) {
+            if (field != null && !insertsNewline() && "\n".contentEquals(text)) {
+                onEditorAction(view, configuredAction());
+                return true;
+            }
+            return super.commitText(text, newCursorPosition);
         }
 
         /** An empty composition is committed, so no empty composing region is left behind. */

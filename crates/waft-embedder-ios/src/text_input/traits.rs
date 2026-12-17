@@ -27,7 +27,7 @@ use waft_embedder::{
 };
 
 /// What the keyboard is configured with for one field.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Traits {
     pub(crate) multiline: bool,
     pub(crate) input_action: TextInputAction,

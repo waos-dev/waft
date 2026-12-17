@@ -711,13 +711,13 @@ impl WaftTextField {
         self.ivars().connected.set(true);
     }
 
-    /// Flutter's `updateConfig:`, of which iOS takes only whether the text is secure: the space
-    /// bar's cursor depends on it, so the keyboard reloads where it changed.
-    pub(crate) fn update_secure_text_entry(&self, secure: bool) {
+    /// Updates keyboard and Return-key traits on the active field, reloading UIKit's input views
+    /// whenever any trait changes so live config updates take effect immediately.
+    pub(crate) fn update_traits(&self, next: Traits) {
         let changed = {
             let mut traits = self.ivars().traits.borrow_mut();
-            let changed = traits.secure_text_entry != secure;
-            traits.secure_text_entry = secure;
+            let changed = *traits != next;
+            *traits = next;
             changed
         };
         if changed {
