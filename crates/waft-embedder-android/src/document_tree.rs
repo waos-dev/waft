@@ -10,12 +10,13 @@
 use jni::objects::{JObject, JValue};
 use jni::{Env, jni_sig, jni_str};
 use waft_embedder::{
-    EntryKind, FileOpenFuture, FolderEntriesFuture, FolderEntry, FolderHandle, PickedFile,
-    PickedFolder,
+    Bookmark, EntryKind, FileOpenFuture, FolderEntriesFuture, FolderEntry, FolderHandle,
+    PickedFile, PickedFolder,
 };
 
 use crate::application::Application;
-use crate::file_dialogs::{keep_permission, open_document, string};
+use crate::bookmark;
+use crate::file_dialogs::{has_persisted_permission, keep_permission, open_document, string};
 
 /// `DocumentsContract.Document.MIME_TYPE_DIR`.
 const FOLDER_MIME: &str = "vnd.android.document/directory";
@@ -31,6 +32,8 @@ pub(crate) struct DocumentFolder {
     document: String,
     name: String,
     writable: bool,
+    /// Whether this root tree holds a persistable URI permission that can be bookmarked.
+    persistable: bool,
 }
 
 /// One child of a folder, as its provider lists it.
@@ -47,10 +50,10 @@ impl DocumentFolder {
         tree: &str,
         writable: bool,
     ) -> std::io::Result<Self> {
-        let (document, name) = reach(&application, |env, context| {
+        let (document, name, persistable) = reach(&application, |env, context| {
             let resolver = resolver(env, context)?;
             let tree_uri = parse(env, tree)?;
-            keep_permission(env, &resolver, &tree_uri, writable);
+            let persistable = keep_permission(env, &resolver, &tree_uri, writable);
             let document = env
                 .call_static_method(
                     jni_str!("android/provider/DocumentsContract"),
@@ -66,7 +69,7 @@ impl DocumentFolder {
                 .next()
                 .map(|child| child.name)
                 .unwrap_or_default();
-            Ok((document, name))
+            Ok((document, name, persistable))
         })
         .map_err(java_error)?;
         Ok(DocumentFolder {
@@ -75,6 +78,54 @@ impl DocumentFolder {
             document,
             name,
             writable,
+            persistable,
+        })
+    }
+
+    /// Reopens a previously persisted document tree after verifying the persisted permission.
+    pub(crate) fn reopen(
+        application: Application,
+        tree: &str,
+        writable: bool,
+    ) -> std::io::Result<Self> {
+        let (document, name) = reach(&application, |env, context| {
+            let resolver = resolver(env, context)?;
+            let permitted = has_persisted_permission(env, &resolver, tree, writable)?;
+            if !permitted {
+                return Ok(None);
+            }
+            let tree_uri = parse(env, tree)?;
+            let document = env
+                .call_static_method(
+                    jni_str!("android/provider/DocumentsContract"),
+                    jni_str!("getTreeDocumentId"),
+                    jni_sig!("(Landroid/net/Uri;)Ljava/lang/String;"),
+                    &[JValue::Object(&tree_uri)],
+                )?
+                .l()?;
+            let document = string(env, document)?.unwrap_or_default();
+            let uri = document_uri(env, &tree_uri, &document)?;
+            let name = query_children_or_self(env, &resolver, &uri)?
+                .into_iter()
+                .next()
+                .map(|child| child.name)
+                .unwrap_or_default();
+            Ok(Some((document, name)))
+        })
+        .map_err(java_error)?
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("persisted permission not held for {tree}"),
+            )
+        })?;
+        Ok(DocumentFolder {
+            application,
+            tree: tree.to_owned(),
+            document,
+            name,
+            writable,
+            persistable: true,
         })
     }
 
@@ -130,6 +181,7 @@ impl DocumentFolder {
             document,
             name,
             writable: self.writable,
+            persistable: false,
         }))
     }
 
@@ -213,6 +265,10 @@ impl FolderHandle for DocumentFolder {
     /// The folder's document URI in the tree the user picked.
     fn url(&self) -> Option<String> {
         self.uri_of(&self.document).ok()
+    }
+
+    fn bookmark(&self) -> Option<Bookmark> {
+        self.persistable.then(|| bookmark::encode_tree(&self.tree))
     }
 
     fn entries(&self) -> FolderEntriesFuture {

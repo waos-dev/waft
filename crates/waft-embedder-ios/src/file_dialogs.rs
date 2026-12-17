@@ -21,32 +21,42 @@
 #![allow(unsafe_code)]
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 
 use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
+use objc2::runtime::{Bool, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
-use objc2_foundation::{NSArray, NSObject, NSObjectProtocol, NSString, NSURL};
+use objc2_foundation::{
+    NSArray, NSData, NSObject, NSObjectProtocol, NSString, NSURL, NSURLBookmarkCreationOptions,
+    NSURLBookmarkResolutionOptions,
+};
 use objc2_ui_kit::{UIDocumentPickerDelegate, UIDocumentPickerViewController};
 use objc2_uniform_type_identifiers::{UTType, UTTypeFolder, UTTypeItem};
 use waft_embedder::{
-    FileDialogError, FileDialogFuture, FileDialogs, FileType, FolderOptions, OpenOptions,
-    PickedFile, PickedFolder, SaveOptions, ViewId,
+    Bookmark, FileDialogError, FileDialogFuture, FileDialogs, FileType, FolderOptions, OpenOptions,
+    PickedFile, PickedFolder, PickedItem, PickedRef, Reopened, SaveOptions, ViewId,
 };
 use waft_embedder_apple::answer::{Answer, Answered, answer};
 
 use crate::views::Views;
 
+struct AccessedUrl {
+    url: Retained<NSURL>,
+    scoped: bool,
+    count: usize,
+}
+
 thread_local! {
     /// The pickers' delegates until they answer, which UIKit holds only weakly. Main thread.
     static ANSWERING: RefCell<Vec<Retained<PickerDelegate>>> = RefCell::default();
-    /// The documents whose access is kept for the app's life. Main thread.
-    static ACCESSED: RefCell<Vec<Retained<NSURL>>> = RefCell::default();
+    /// Security-scoped URLs kept active by path until revoked or the app quits. Main thread.
+    static ACCESSED: RefCell<HashMap<PathBuf, AccessedUrl>> = RefCell::default();
 }
 
 /// UIKit's document pickers, presented from the app's views.
@@ -193,6 +203,30 @@ impl FileDialogs for DocumentPickers {
         let chosen = self.present(parent, &picker);
         Box::pin(async move { Ok(chosen.await?.into_iter().next().map(PickedFile::Path)) })
     }
+
+    fn bookmark(&self, item: PickedRef<'_>) -> Option<Bookmark> {
+        let path = match item {
+            PickedRef::File(PickedFile::Path(path)) => path.as_path(),
+            PickedRef::Folder(PickedFolder::Path(path)) => path.as_path(),
+            _ => return None,
+        };
+        let url = accessed_url(path).or_else(|| {
+            if path.is_dir() {
+                NSURL::from_directory_path(path)
+            } else {
+                NSURL::from_file_path(path)
+            }
+        })?;
+        create_bookmark(&url)
+    }
+
+    fn reopen(&self, bookmark: &Bookmark, _writable: bool) -> FileDialogFuture<Reopened> {
+        Box::pin(std::future::ready(reopen_bookmark(bookmark)))
+    }
+
+    fn revoke_bookmark(&self, bookmark: &Bookmark) {
+        release_bookmark(bookmark);
+    }
 }
 
 impl DocumentPickers {
@@ -334,12 +368,137 @@ impl PickerDelegate {
     }
 }
 
-/// Starts the access `url` needs, keeps it for the app's life, and answers its path.
+/// Starts the access `url` needs, keeps it until revoked or app exit, and answers its path.
 fn keep_access(url: &NSURL) -> Option<PathBuf> {
     let path = url.to_file_path()?;
-    // SAFETY: a URL the picker answered, whose access it grants until stopped.
-    if unsafe { url.startAccessingSecurityScopedResource() } {
-        ACCESSED.with_borrow_mut(|accessed| accessed.push(url.retain()));
-    }
+    ACCESSED.with_borrow_mut(|accessed| {
+        if let Some(entry) = accessed.get_mut(&path) {
+            entry.count += 1;
+            return;
+        }
+        // SAFETY: a URL the picker answered, whose access it grants until stopped.
+        let scoped = unsafe { url.startAccessingSecurityScopedResource() };
+        accessed.insert(
+            path.clone(),
+            AccessedUrl {
+                url: url.retain(),
+                scoped,
+                count: 1,
+            },
+        );
+    });
     Some(path)
+}
+
+fn accessed_url(path: &Path) -> Option<Retained<NSURL>> {
+    ACCESSED.with_borrow(|accessed| accessed.get(path).map(|entry| entry.url.retain()))
+}
+
+fn create_bookmark(url: &NSURL) -> Option<Bookmark> {
+    url.bookmarkDataWithOptions_includingResourceValuesForKeys_relativeToURL_error(
+        NSURLBookmarkCreationOptions::empty(),
+        None,
+        None,
+    )
+    .ok()
+    .map(|data| Bookmark::from_bytes(data.to_vec()))
+}
+
+fn reopen_bookmark(bookmark: &Bookmark) -> Result<Reopened, FileDialogError> {
+    let ns_data = NSData::with_bytes(bookmark.as_bytes());
+    let mut is_stale = Bool::NO;
+    // SAFETY: `ns_data` is valid bookmark data and `is_stale` is a valid out-pointer.
+    let url = unsafe {
+        NSURL::URLByResolvingBookmarkData_options_relativeToURL_bookmarkDataIsStale_error(
+            &ns_data,
+            NSURLBookmarkResolutionOptions::empty(),
+            None,
+            &mut is_stale,
+        )
+    }
+    .map_err(|error| FileDialogError::Failed(format!("failed to resolve iOS bookmark: {error}")))?;
+
+    let path = url.to_file_path().ok_or_else(|| {
+        FileDialogError::Failed("resolved iOS bookmark has no file path".to_owned())
+    })?;
+
+    let already_accessed = ACCESSED.with_borrow(|accessed| accessed.contains_key(&path));
+    let newly_scoped = if already_accessed {
+        false
+    } else {
+        // SAFETY: `url` was just resolved from a security-scoped bookmark.
+        unsafe { url.startAccessingSecurityScopedResource() }
+    };
+
+    let metadata = match std::fs::metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            if newly_scoped {
+                // SAFETY: balances the `startAccessingSecurityScopedResource` call above.
+                unsafe { url.stopAccessingSecurityScopedResource() };
+            }
+            return Err(FileDialogError::Failed(format!(
+                "could not reopen {}: {error}",
+                path.display()
+            )));
+        }
+    };
+
+    ACCESSED.with_borrow_mut(|accessed| {
+        if let Some(entry) = accessed.get_mut(&path) {
+            entry.count += 1;
+        } else {
+            accessed.insert(
+                path.clone(),
+                AccessedUrl {
+                    url: url.retain(),
+                    scoped: newly_scoped,
+                    count: 1,
+                },
+            );
+        }
+    });
+
+    let refreshed = is_stale.as_bool().then(|| create_bookmark(&url)).flatten();
+    let item = if metadata.is_dir() {
+        PickedItem::Folder(PickedFolder::Path(path))
+    } else {
+        PickedItem::File(PickedFile::Path(path))
+    };
+    Ok(Reopened { item, refreshed })
+}
+
+fn release_bookmark(bookmark: &Bookmark) {
+    let ns_data = NSData::with_bytes(bookmark.as_bytes());
+    // SAFETY: `ns_data` is valid bookmark bytes; null stale out-pointer is allowed.
+    let Ok(url) = (unsafe {
+        NSURL::URLByResolvingBookmarkData_options_relativeToURL_bookmarkDataIsStale_error(
+            &ns_data,
+            NSURLBookmarkResolutionOptions::empty(),
+            None,
+            std::ptr::null_mut(),
+        )
+    }) else {
+        return;
+    };
+    let Some(path) = url.to_file_path() else {
+        return;
+    };
+    ACCESSED.with_borrow_mut(|accessed| {
+        let should_remove = match accessed.get_mut(&path) {
+            Some(entry) if entry.count > 1 => {
+                entry.count -= 1;
+                false
+            }
+            Some(_) => true,
+            None => false,
+        };
+        if should_remove
+            && let Some(entry) = accessed.remove(&path)
+            && entry.scoped
+        {
+            // SAFETY: balances the `startAccessingSecurityScopedResource` recorded in `entry`.
+            unsafe { entry.url.stopAccessingSecurityScopedResource() };
+        }
+    });
 }

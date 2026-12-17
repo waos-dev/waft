@@ -68,6 +68,103 @@ pub trait FileDialogs {
         parent: Option<ViewId>,
         options: SaveOptions,
     ) -> FileDialogFuture<Option<PickedFile>>;
+
+    /// Creates an opaque [`Bookmark`] that reopens `item` across runs without showing a dialog, or
+    /// `None` if the platform or provider does not support reopening it.
+    fn bookmark(&self, item: PickedRef<'_>) -> Option<Bookmark> {
+        let _ = item;
+        None
+    }
+
+    /// Reopens a file or folder previously bookmarked by [`FileDialogs::bookmark`] without showing
+    /// a dialog.
+    fn reopen(&self, bookmark: &Bookmark, writable: bool) -> FileDialogFuture<Reopened> {
+        let _ = (bookmark, writable);
+        Box::pin(std::future::ready(Err(FileDialogError::Failed(
+            "reopening bookmarks is not supported on this platform".to_owned(),
+        ))))
+    }
+
+    /// Releases any OS-level persistent access held for `bookmark` (such as Android's persistable
+    /// URI permission or iOS's security-scoped resource access).
+    fn revoke_bookmark(&self, bookmark: &Bookmark) {
+        let _ = bookmark;
+    }
+}
+
+/// An opaque token that reopens a picked file or folder across runs without showing a dialog.
+///
+/// The host stores nothing: the app persists these bytes and passes them back to
+/// [`FileDialogs::reopen`]. What the bytes encode belongs to the system (a path on desktop, a
+/// security-scoped bookmark on iOS, a persistable `content:` URI on Android).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Bookmark(Vec<u8>);
+
+impl Bookmark {
+    pub fn from_bytes(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0
+    }
+}
+
+/// A file or folder reopened from a [`Bookmark`].
+#[derive(Debug)]
+pub enum PickedItem {
+    File(PickedFile),
+    Folder(PickedFolder),
+}
+
+impl PickedItem {
+    /// The URL the system names the item by, where it has one.
+    pub fn url(&self) -> Option<String> {
+        match self {
+            PickedItem::File(file) => Some(file.url()),
+            PickedItem::Folder(folder) => folder.url(),
+        }
+    }
+}
+
+/// A borrowed reference to a picked file or folder, passed to [`FileDialogs::bookmark`].
+#[derive(Debug)]
+pub enum PickedRef<'a> {
+    File(&'a PickedFile),
+    Folder(&'a PickedFolder),
+}
+
+impl<'a> From<&'a PickedFile> for PickedRef<'a> {
+    fn from(file: &'a PickedFile) -> Self {
+        PickedRef::File(file)
+    }
+}
+
+impl<'a> From<&'a PickedFolder> for PickedRef<'a> {
+    fn from(folder: &'a PickedFolder) -> Self {
+        PickedRef::Folder(folder)
+    }
+}
+
+impl<'a> From<&'a PickedItem> for PickedRef<'a> {
+    fn from(item: &'a PickedItem) -> Self {
+        match item {
+            PickedItem::File(file) => PickedRef::File(file),
+            PickedItem::Folder(folder) => PickedRef::Folder(folder),
+        }
+    }
+}
+
+/// What [`FileDialogs::reopen`] answers: the reopened item, and a replacement bookmark when the
+/// system reports the stored one is stale (for example after a rename or sync on iOS).
+#[derive(Debug)]
+pub struct Reopened {
+    pub item: PickedItem,
+    pub refreshed: Option<Bookmark>,
 }
 
 /// What a file dialog answers, once the user has chosen or cancelled.
@@ -192,6 +289,11 @@ pub trait FolderHandle {
     /// The URL the system names the folder by, where it has one (`PickedFolder::url`).
     fn url(&self) -> Option<String>;
 
+    /// A persistent [`Bookmark`] for this folder, or `None` if it cannot be reopened across runs.
+    fn bookmark(&self) -> Option<Bookmark> {
+        None
+    }
+
     /// What is in the folder, in no particular order.
     fn entries(&self) -> FolderEntriesFuture;
 
@@ -233,6 +335,11 @@ pub trait FileHandle {
     /// The URL the system reads the file by (`PickedFile::url`).
     fn url(&self) -> String;
 
+    /// A persistent [`Bookmark`] for this file, or `None` if it cannot be reopened across runs.
+    fn bookmark(&self) -> Option<Bookmark> {
+        None
+    }
+
     fn size(&self) -> FileSizeFuture;
 
     /// Reads into `buf` from `offset`; answers how many bytes it read, `0` at the end.
@@ -259,6 +366,11 @@ pub trait FileStream {
 
     /// The URL the system reads the file by (`PickedFile::url`).
     fn url(&self) -> String;
+
+    /// A persistent [`Bookmark`] for this file, or `None` if it cannot be reopened across runs.
+    fn bookmark(&self) -> Option<Bookmark> {
+        None
+    }
 
     /// Reads the next bytes into `buf`; answers how many, `0` at the end.
     fn read<'a>(&'a mut self, buf: &'a mut [u8]) -> FileReadFuture<'a>;
@@ -433,5 +545,20 @@ mod tests {
     fn a_handle_is_read_whole_in_pieces() {
         let handle: Box<dyn FileHandle> = Box::new(Bytes(RefCell::new(b"hello, file".to_vec())));
         assert_eq!(now(handle.read_all()).unwrap(), b"hello, file");
+    }
+
+    #[test]
+    fn bookmark_roundtrips_bytes_and_picked_item_exposes_url() {
+        let bookmark = Bookmark::from_bytes(b"opaque-token".to_vec());
+        assert_eq!(bookmark.as_bytes(), b"opaque-token");
+        assert_eq!(bookmark.clone().into_bytes(), b"opaque-token");
+
+        let file = PickedItem::File(PickedFile::Handle(Box::new(Bytes(
+            RefCell::new(Vec::new()),
+        ))));
+        assert_eq!(file.url().as_deref(), Some("memory:bytes"));
+
+        let folder = PickedItem::Folder(PickedFolder::Handle(Box::new(Unnamed)));
+        assert_eq!(folder.url(), None);
     }
 }

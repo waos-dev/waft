@@ -49,9 +49,10 @@ use jni::objects::{JClass, JObject, JObjectArray, JString, JValue};
 use jni::sys::jint;
 use jni::{Env, EnvUnowned, NativeMethod, jni_sig, jni_str};
 use waft_embedder::{
-    FileDialogError, FileDialogFuture, FileDialogs, FileFinishFuture, FileHandle, FileOpenFuture,
-    FileReadFuture, FileSizeFuture, FileStream, FileType, FileWriteFuture, FileWriter,
-    FolderOptions, OpenOptions, PickedFile, PickedFolder, SaveOptions, ViewId,
+    Bookmark, FileDialogError, FileDialogFuture, FileDialogs, FileFinishFuture, FileHandle,
+    FileOpenFuture, FileReadFuture, FileSizeFuture, FileStream, FileType, FileWriteFuture,
+    FileWriter, FolderOptions, OpenOptions, PickedFile, PickedFolder, PickedItem, PickedRef,
+    Reopened, SaveOptions, ViewId,
 };
 
 use std::rc::Rc;
@@ -59,6 +60,7 @@ use std::rc::Rc;
 use crate::activity::{Activity, WAFT_ACTIVITY};
 use crate::answer::{Answer, Answered, answer};
 use crate::application::Application;
+use crate::bookmark::{self, AndroidBookmark};
 use crate::document_tree::DocumentFolder;
 use crate::views::Views;
 
@@ -231,6 +233,45 @@ impl FileDialogs for DocumentPickers {
                 .map(|uri| open_document(&application, uri, true))
                 .transpose()
         })
+    }
+
+    fn bookmark(&self, item: PickedRef<'_>) -> Option<Bookmark> {
+        match item {
+            PickedRef::File(PickedFile::Handle(handle)) => handle.bookmark(),
+            PickedRef::Folder(PickedFolder::Handle(handle)) => handle.bookmark(),
+            _ => None,
+        }
+    }
+
+    fn reopen(&self, bookmark: &Bookmark, writable: bool) -> FileDialogFuture<Reopened> {
+        let application = self.application.clone();
+        let decoded = bookmark::decode(bookmark);
+        Box::pin(async move {
+            let item = match decoded? {
+                AndroidBookmark::File(uri) => {
+                    PickedItem::File(reopen_document(&application, &uri, writable)?)
+                }
+                AndroidBookmark::Tree(tree) => {
+                    let folder = DocumentFolder::reopen(application, &tree, writable)
+                        .map_err(|error| FileDialogError::Failed(error.to_string()))?;
+                    PickedItem::Folder(PickedFolder::Handle(Box::new(folder)))
+                }
+            };
+            Ok(Reopened {
+                item,
+                refreshed: None,
+            })
+        })
+    }
+
+    fn revoke_bookmark(&self, bookmark: &Bookmark) {
+        let Ok(decoded) = bookmark::decode(bookmark) else {
+            return;
+        };
+        let uri = match decoded {
+            AndroidBookmark::File(uri) | AndroidBookmark::Tree(uri) => uri,
+        };
+        release_permission(&self.application, &uri);
     }
 }
 
@@ -519,6 +560,24 @@ pub(crate) fn open_document(
     uri: &str,
     writable: bool,
 ) -> Result<PickedFile, FileDialogError> {
+    open_document_inner(application, uri, writable, true)
+}
+
+/// Reopens a previously persisted document `uri` without calling `takePersistableUriPermission`.
+pub(crate) fn reopen_document(
+    application: &Application,
+    uri: &str,
+    writable: bool,
+) -> Result<PickedFile, FileDialogError> {
+    open_document_inner(application, uri, writable, false)
+}
+
+fn open_document_inner(
+    application: &Application,
+    uri: &str,
+    writable: bool,
+    take_permission: bool,
+) -> Result<PickedFile, FileDialogError> {
     let opened = application.with(|env, context| {
         let resolver = env
             .call_method(
@@ -529,7 +588,7 @@ pub(crate) fn open_document(
             )?
             .l()?;
         let text = env.new_string(uri)?;
-        let uri = env
+        let uri_obj = env
             .call_static_method(
                 jni_str!("android/net/Uri"),
                 jni_str!("parse"),
@@ -537,8 +596,12 @@ pub(crate) fn open_document(
                 &[JValue::Object(&text)],
             )?
             .l()?;
-        keep_permission(env, &resolver, &uri, writable);
-        let name = display_name(env, &resolver, &uri).unwrap_or_else(|_| {
+        let persistable = if take_permission {
+            keep_permission(env, &resolver, &uri_obj, writable)
+        } else {
+            true
+        };
+        let name = display_name(env, &resolver, &uri_obj).unwrap_or_else(|_| {
             env.exception_clear();
             None
         });
@@ -548,15 +611,15 @@ pub(crate) fn open_document(
                 &resolver,
                 jni_str!("openFileDescriptor"),
                 jni_sig!("(Landroid/net/Uri;Ljava/lang/String;)Landroid/os/ParcelFileDescriptor;"),
-                &[JValue::Object(&uri), JValue::Object(&mode)],
+                &[JValue::Object(&uri_obj), JValue::Object(&mode)],
             )?
             .l()?;
         let fd = env
             .call_method(&descriptor, jni_str!("detachFd"), jni_sig!("()I"), &[])?
             .i()?;
-        Ok((fd, name))
+        Ok((fd, name, persistable))
     });
-    let (fd, name) = opened.map_err(|error| {
+    let (fd, name, persistable) = opened.map_err(|error| {
         application.clear_exception();
         FileDialogError::Failed(format!("the document could not be opened: {error}"))
     })?;
@@ -570,19 +633,20 @@ pub(crate) fn open_document(
             name,
             uri,
             writable,
+            persistable,
         }))
     } else {
         PickedFile::Stream(Box::new(DocumentStream { file, name, uri }))
     })
 }
 
-/// Takes the pick's permission as persistable, which a provider may decline.
+/// Takes the pick's permission as persistable, returning whether the provider granted it.
 pub(crate) fn keep_permission(
     env: &mut Env<'_>,
     resolver: &JObject<'_>,
     uri: &JObject<'_>,
     writable: bool,
-) {
+) -> bool {
     let flags = GRANT_READ | if writable { GRANT_WRITE } else { 0 };
     let taken = env.call_method(
         resolver,
@@ -592,7 +656,108 @@ pub(crate) fn keep_permission(
     );
     if taken.is_err() {
         env.exception_clear();
+        false
+    } else {
+        true
     }
+}
+
+/// Checks whether `uri` is currently in the app's persisted URI permission table with the
+/// requested read (and, when `writable`, write) access.
+pub(crate) fn has_persisted_permission(
+    env: &mut Env<'_>,
+    resolver: &JObject<'_>,
+    uri: &str,
+    writable: bool,
+) -> jni::errors::Result<bool> {
+    let list = env
+        .call_method(
+            resolver,
+            jni_str!("getPersistedUriPermissions"),
+            jni_sig!("()Ljava/util/List;"),
+            &[],
+        )?
+        .l()?;
+    let size = env
+        .call_method(&list, jni_str!("size"), jni_sig!("()I"), &[])?
+        .i()?;
+    for index in 0..size {
+        let perm = env
+            .call_method(
+                &list,
+                jni_str!("get"),
+                jni_sig!("(I)Ljava/lang/Object;"),
+                &[JValue::Int(index)],
+            )?
+            .l()?;
+        let perm_uri = env
+            .call_method(
+                &perm,
+                jni_str!("getUri"),
+                jni_sig!("()Landroid/net/Uri;"),
+                &[],
+            )?
+            .l()?;
+        let perm_uri_str = env
+            .call_method(
+                &perm_uri,
+                jni_str!("toString"),
+                jni_sig!("()Ljava/lang/String;"),
+                &[],
+            )?
+            .l()?;
+        let Some(perm_uri_text) = string(env, perm_uri_str)? else {
+            continue;
+        };
+        if perm_uri_text != uri {
+            continue;
+        }
+        let can_read = env
+            .call_method(&perm, jni_str!("isReadPermission"), jni_sig!("()Z"), &[])?
+            .z()?;
+        let can_write = !writable
+            || env
+                .call_method(&perm, jni_str!("isWritePermission"), jni_sig!("()Z"), &[])?
+                .z()?;
+        if can_read && can_write {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Releases any persisted URI permission for `uri`.
+pub(crate) fn release_permission(application: &Application, uri: &str) {
+    let _ = application.with(|env, context| {
+        let resolver = env
+            .call_method(
+                context,
+                jni_str!("getContentResolver"),
+                jni_sig!("()Landroid/content/ContentResolver;"),
+                &[],
+            )?
+            .l()?;
+        let text = env.new_string(uri)?;
+        let uri_obj = env
+            .call_static_method(
+                jni_str!("android/net/Uri"),
+                jni_str!("parse"),
+                jni_sig!("(Ljava/lang/String;)Landroid/net/Uri;"),
+                &[JValue::Object(&text)],
+            )?
+            .l()?;
+        let flags = GRANT_READ | GRANT_WRITE;
+        let released = env.call_method(
+            &resolver,
+            jni_str!("releasePersistableUriPermission"),
+            jni_sig!("(Landroid/net/Uri;I)V"),
+            &[JValue::Object(&uri_obj), JValue::Int(flags)],
+        );
+        if released.is_err() {
+            env.exception_clear();
+        }
+        Ok(())
+    });
 }
 
 /// The document's name, as its provider shows it.
@@ -655,6 +820,7 @@ struct Document {
     /// The `content:` URI the document was picked as, which any app it is granted to reads.
     uri: String,
     writable: bool,
+    persistable: bool,
 }
 
 impl FileHandle for Document {
@@ -664,6 +830,10 @@ impl FileHandle for Document {
 
     fn url(&self) -> String {
         self.uri.clone()
+    }
+
+    fn bookmark(&self) -> Option<Bookmark> {
+        self.persistable.then(|| bookmark::encode_file(&self.uri))
     }
 
     fn size(&self) -> FileSizeFuture {

@@ -30,6 +30,14 @@ pub use waft_embedder::{
     FieldSizePayload, HttpClient, HttpError, HttpFuture, RedirectPolicy, SendOptions,
     TlsAlertReceivedPayload,
 };
+/// The system's file dialogs and what their picks answer, as an app names them: the types
+/// `FileDialogs` hands back, whether a pick is a path or the system's own handle.
+pub use waft_embedder::{
+    Bookmark, EntryKind, FileDialogError, FileDialogFuture, FileDialogs, FileFinishFuture,
+    FileHandle, FileOpenFuture, FileReadFuture, FileSizeFuture, FileStream, FileType,
+    FileWriteFuture, FileWriter, FolderEntriesFuture, FolderEntry, FolderHandle, FolderOptions,
+    OpenOptions, PickedFile, PickedFolder, PickedItem, PickedRef, Reopened, SaveOptions,
+};
 /// Text input as a field names it: the keyboard's type and action, the platform's smart dashes
 /// and quotes, capitalization, and the value, position, range and selection a controller holds.
 pub use waft_embedder::{
@@ -48,14 +56,6 @@ pub use waft_embedder::{
 pub use waft_embedder::{
     CheckState, ClipboardEvent, EditCommand, IconImage, MenuItemCheck, RestorationData,
     SystemUiOverlayStyle, TrayIconEvent, TrayIconId,
-};
-/// The system's file dialogs and what their picks answer, as an app names them: the types
-/// `FileDialogs` hands back, whether a pick is a path or the system's own handle.
-pub use waft_embedder::{
-    EntryKind, FileDialogError, FileDialogFuture, FileDialogs, FileFinishFuture, FileHandle,
-    FileOpenFuture, FileReadFuture, FileSizeFuture, FileStream, FileType, FileWriteFuture,
-    FileWriter, FolderEntriesFuture, FolderEntry, FolderHandle, FolderOptions, OpenOptions,
-    PickedFile, PickedFolder, SaveOptions,
 };
 /// The host's file system, which a path read whole, written whole or opened at an offset goes
 /// through: dart:io's `File` and `RandomAccessFile` with Rust names.

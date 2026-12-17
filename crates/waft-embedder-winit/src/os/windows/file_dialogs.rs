@@ -12,8 +12,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use waft_embedder::{
-    FileDialogError, FileDialogFuture, FileDialogs, FileType, FolderOptions, OpenOptions,
-    PickedFile, PickedFolder, SaveOptions, ViewId,
+    Bookmark, FileDialogError, FileDialogFuture, FileDialogs, FileType, FolderOptions, OpenOptions,
+    PickedFile, PickedFolder, PickedRef, Reopened, SaveOptions, ViewId,
 };
 use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
 use windows::Win32::System::Com::{
@@ -32,7 +32,9 @@ use winit::window::Window;
 
 use super::Windows;
 use super::hidden_window::run_soon;
-use crate::file_dialogs::{ParentWindows, dialog_answer, extension_patterns};
+use crate::file_dialogs::{
+    ParentWindows, dialog_answer, extension_patterns, path_bookmark, reopen_path_bookmark,
+};
 use crate::os::capabilities::SystemFileDialogs;
 
 impl SystemFileDialogs for Windows {
@@ -104,6 +106,14 @@ impl FileDialogs for ShellDialogs {
     ) -> FileDialogFuture<Option<PickedFile>> {
         let chosen = self.show(parent, Request::Save(options));
         Box::pin(async move { Ok(chosen.await?.into_iter().next().map(PickedFile::Path)) })
+    }
+
+    fn bookmark(&self, item: PickedRef<'_>) -> Option<Bookmark> {
+        path_bookmark(item)
+    }
+
+    fn reopen(&self, bookmark: &Bookmark, _writable: bool) -> FileDialogFuture<Reopened> {
+        reopen_path_bookmark(bookmark)
     }
 }
 

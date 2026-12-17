@@ -81,10 +81,10 @@ pub use cue::{
 };
 pub use drag_drop::{DragChange, DragReport, DraggedItems};
 pub use file_dialogs::{
-    EntryKind, FileDialogError, FileDialogFuture, FileDialogs, FileFinishFuture, FileHandle,
-    FileOpenFuture, FileReadFuture, FileSizeFuture, FileStream, FileType, FileWriteFuture,
-    FileWriter, FolderEntriesFuture, FolderEntry, FolderHandle, FolderOptions, OpenOptions,
-    PickedFile, PickedFolder, SaveOptions,
+    Bookmark, EntryKind, FileDialogError, FileDialogFuture, FileDialogs, FileFinishFuture,
+    FileHandle, FileOpenFuture, FileReadFuture, FileSizeFuture, FileStream, FileType,
+    FileWriteFuture, FileWriter, FolderEntriesFuture, FolderEntry, FolderHandle, FolderOptions,
+    OpenOptions, PickedFile, PickedFolder, PickedItem, PickedRef, Reopened, SaveOptions,
 };
 pub use files::{
     File, FileKind, FileMetadataFuture, FileOperationFuture, Files, ListFilesFuture, ListedEntry,

@@ -20,12 +20,14 @@ use objc2_app_kit::{
 use objc2_foundation::{NSArray, NSString, NSURL};
 use objc2_uniform_type_identifiers::UTType;
 use waft_embedder::{
-    FileDialogError, FileDialogFuture, FileDialogs, FileType, FolderOptions, OpenOptions,
-    PickedFile, PickedFolder, SaveOptions, ViewId,
+    Bookmark, FileDialogError, FileDialogFuture, FileDialogs, FileType, FolderOptions, OpenOptions,
+    PickedFile, PickedFolder, PickedRef, Reopened, SaveOptions, ViewId,
 };
 
 use super::{AppKit, ns_window};
-use crate::file_dialogs::{DialogAnswer, ParentWindows, dialog_answer};
+use crate::file_dialogs::{
+    DialogAnswer, ParentWindows, dialog_answer, path_bookmark, reopen_path_bookmark,
+};
 use crate::os::capabilities::SystemFileDialogs;
 
 impl SystemFileDialogs for AppKit {
@@ -122,6 +124,14 @@ impl FileDialogs for Panels {
                 .collect()
         });
         Box::pin(async move { Ok(answer.await?.into_iter().next().map(PickedFile::Path)) })
+    }
+
+    fn bookmark(&self, item: PickedRef<'_>) -> Option<Bookmark> {
+        path_bookmark(item)
+    }
+
+    fn reopen(&self, bookmark: &Bookmark, _writable: bool) -> FileDialogFuture<Reopened> {
+        reopen_path_bookmark(bookmark)
     }
 }
 

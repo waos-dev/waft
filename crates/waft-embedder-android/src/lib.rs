@@ -39,6 +39,8 @@ mod app_thread;
 #[cfg(target_os = "android")]
 mod application;
 #[cfg(any(target_os = "android", test))]
+mod bookmark;
+#[cfg(any(target_os = "android", test))]
 mod buffer_transform;
 #[cfg(target_os = "android")]
 mod chrome;

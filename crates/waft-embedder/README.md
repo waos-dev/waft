@@ -173,8 +173,8 @@ Every embedder takes the same shape, whatever its system; the winit embedder (`c
 - Perform the system context menu's built-in items in the host, and report its custom items and its closing to the client.
 
 **File dialogs**
-- `Platform::file_dialogs`, `FileDialogs::open_file`, `open_files`, `open_folder`, `save_file`, `OpenOptions`, `FolderOptions`, `SaveOptions`, `FileType`, `PickedFile`, `FileHandle`, `FileWriter`, `FileStream`, `PickedFolder`, `FolderHandle`, `FolderEntry`, `FileDialogError`
-- Show the system's own panel, as a sheet on the parent view's window where the system has sheets; answer a path where the system gives one and the system's handle where it gives none, opening each pick as it is answered; grant writing only to a pick the app asked to write, and to a save's one file; answer `None` where the system has no file dialogs, and an error where it could not show one.
+- `Platform::file_dialogs`, `FileDialogs::open_file`, `open_files`, `open_folder`, `save_file`, `bookmark`, `reopen`, `revoke_bookmark`, `OpenOptions`, `FolderOptions`, `SaveOptions`, `FileType`, `PickedFile`, `FileHandle`, `FileWriter`, `FileStream`, `PickedFolder`, `FolderHandle`, `FolderEntry`, `Bookmark`, `PickedItem`, `PickedRef`, `Reopened`, `FileDialogError`
+- Show the system's own panel, as a sheet on the parent view's window where the system has sheets; answer a path where the system gives one and the system's handle where it gives none, opening each pick as it is answered; grant writing only to a pick the app asked to write, and to a save's one file; turn a pick into a stateless `Bookmark` that reopens it across runs without a dialog (or releases its persistent access); answer `None` where the system has no file dialogs, and an error where it could not show one.
 
 **HTTP**
 - `Platform::http`, `HttpClient::send`, `Body`, `BodyStream`, `SendOptions`, `RedirectPolicy`, `HttpError`, the `http` crate's `Request`, `Response`, `Method`, `StatusCode`, `HeaderMap`, `Uri`

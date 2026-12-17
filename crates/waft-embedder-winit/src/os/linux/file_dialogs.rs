@@ -16,8 +16,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use waft_embedder::{
-    FileDialogError, FileDialogFuture, FileDialogs, FolderOptions, OpenOptions, PickedFile,
-    PickedFolder, SaveOptions, ViewId, file_uri_path,
+    Bookmark, FileDialogError, FileDialogFuture, FileDialogs, FolderOptions, OpenOptions,
+    PickedFile, PickedFolder, PickedRef, Reopened, SaveOptions, ViewId, file_uri_path,
 };
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
@@ -25,7 +25,9 @@ use zbus::zvariant::OwnedValue;
 
 use super::Linux;
 use super::portal::{self, Closer, owned};
-use crate::file_dialogs::{ParentWindows, dialog_answer, portal_filters};
+use crate::file_dialogs::{
+    ParentWindows, dialog_answer, path_bookmark, portal_filters, reopen_path_bookmark,
+};
 use crate::os::capabilities::SystemFileDialogs;
 
 const FILE_CHOOSER: &str = "org.freedesktop.portal.FileChooser";
@@ -103,6 +105,14 @@ impl FileDialogs for PortalDialogs {
         }
         let chosen = self.ask(parent, "SaveFile", "Save File", asked);
         Box::pin(async move { Ok(chosen.await?.into_iter().next().map(PickedFile::Path)) })
+    }
+
+    fn bookmark(&self, item: PickedRef<'_>) -> Option<Bookmark> {
+        path_bookmark(item)
+    }
+
+    fn reopen(&self, bookmark: &Bookmark, _writable: bool) -> FileDialogFuture<Reopened> {
+        reopen_path_bookmark(bookmark)
     }
 }
 

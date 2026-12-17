@@ -525,6 +525,10 @@ Ported against Flutter `9c427b5d7b`.
   Reason: platform — a file dialog belongs to a window, which a view-based interface names by its view.
   Affect: a dialog opened for a window stays with it on macOS, and stands alone without one.
 
+- Change: `FileDialogs::bookmark`, `reopen`, and `revoke_bookmark` turn a pick into an opaque `Bookmark`, reopen it across runs as a `Reopened` `PickedItem` (with an optional refreshed bookmark when the system reports the stored one is stale), and release persistent access; `file_selector` has no cross-session bookmark API.
+  Reason: platform — sandboxed systems (iOS security-scoped bookmarks, Android persistable SAF URIs) invalidate raw paths across restarts, and the host already owns the native pick and handle.
+  Affect: an app stores opaque bookmark bytes on its own and reopens picked files and folders on future runs without showing a dialog again.
+
 ## media.rs → the `video_player` package's `VideoPlayerController` and the `camera` package's `CameraController`, through their platform interfaces
 
 - Change: players and cameras are host capabilities, `Platform::players` and `Platform::cameras`: a player is one host object made from a URL, a link or a pick's `PickedFile::url`, loading by itself, controlled and observed through its state, and a camera is opened, asking the user, then started as a session with an output per use, where Flutter's plugins have controllers that are initialized over method channels.
