@@ -48,7 +48,7 @@ use super::geometry::{
 use super::positions::{
     WaftTextPosition, WaftTextRange, WaftTextSelectionRect, position_of, range_of,
 };
-use super::traits::{Traits, action_of};
+use super::traits::Traits;
 use crate::host::{HostEvent, deliver};
 
 pub(crate) struct Field {
@@ -959,9 +959,9 @@ impl WaftTextField {
         self.replace(selected, &NSString::new());
     }
 
-    /// Flutter's `shouldChangeTextInRange:replacementText:`: a new line in a field whose return key
-    /// is the default one is a new line the framework hears of as an action, and in any other
-    /// field it is the return key's action alone.
+    /// Matches `waft-embedder-winit`'s `newline_effect`: only a multiline field whose action is
+    /// `Newline` lets UIKit insert `"\n"` into the buffer; every field delivers its configured
+    /// `TextInputAction`.
     fn should_change_to(&self, text: &NSString) -> bool {
         self.ivars()
             .temporarily_deleted_composed_character
@@ -969,17 +969,13 @@ impl WaftTextField {
         if !text.isEqualToString(&NSString::from_str("\n")) {
             return true;
         }
-        let return_key_type = self.ivars().traits.borrow().return_key_type;
+        let (multiline, input_action) = {
+            let traits = self.ivars().traits.borrow();
+            (traits.multiline, traits.input_action)
+        };
         let view = self.ivars().view;
-        if return_key_type == UIReturnKeyType::Default {
-            deliver(HostEvent::TextInputAction(
-                view,
-                waft_embedder::TextInputAction::Newline,
-            ));
-            return true;
-        }
-        deliver(HostEvent::TextInputAction(view, action_of(return_key_type)));
-        false
+        deliver(HostEvent::TextInputAction(view, input_action));
+        multiline && input_action == waft_embedder::TextInputAction::Newline
     }
 
     /// Flutter's `updateEditingState`: the field's value, as the framework is to hear it.

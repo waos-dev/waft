@@ -29,6 +29,8 @@ use waft_embedder::{
 /// What the keyboard is configured with for one field.
 #[derive(Clone)]
 pub(crate) struct Traits {
+    pub(crate) multiline: bool,
+    pub(crate) input_action: TextInputAction,
     pub(crate) secure_text_entry: bool,
     pub(crate) is_system_keyboard_enabled: bool,
     pub(crate) enable_interactive_selection: bool,
@@ -55,6 +57,8 @@ impl Traits {
         let autocorrect_is_disabled = !configuration.autocorrect;
         let autofill = &configuration.autofill_configuration;
         Traits {
+            multiline: configuration.input_type.index == TextInputType::MULTILINE.index,
+            input_action: configuration.input_action,
             secure_text_entry: configuration.obscure_text,
             is_system_keyboard_enabled: configuration.input_type.index != TextInputType::NONE.index,
             enable_interactive_selection: configuration.enable_interactive_selection,
@@ -133,24 +137,6 @@ fn return_key_type(action: TextInputAction) -> UIReturnKeyType {
         TextInputAction::Route => UIReturnKeyType::Route,
         TextInputAction::EmergencyCall => UIReturnKeyType::EmergencyCall,
         _ => UIReturnKeyType::Default,
-    }
-}
-
-/// The action the return key is, as `shouldChangeTextInRange:replacementText:` sends it.
-pub(crate) fn action_of(return_key_type: UIReturnKeyType) -> TextInputAction {
-    match return_key_type {
-        UIReturnKeyType::Done => TextInputAction::Done,
-        UIReturnKeyType::Go => TextInputAction::Go,
-        UIReturnKeyType::Send => TextInputAction::Send,
-        UIReturnKeyType::Search | UIReturnKeyType::Google | UIReturnKeyType::Yahoo => {
-            TextInputAction::Search
-        }
-        UIReturnKeyType::Next => TextInputAction::Next,
-        UIReturnKeyType::Continue => TextInputAction::ContinueAction,
-        UIReturnKeyType::Join => TextInputAction::Join,
-        UIReturnKeyType::Route => TextInputAction::Route,
-        UIReturnKeyType::EmergencyCall => TextInputAction::EmergencyCall,
-        _ => TextInputAction::Unspecified,
     }
 }
 

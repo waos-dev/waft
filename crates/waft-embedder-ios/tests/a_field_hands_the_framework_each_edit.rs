@@ -8,8 +8,8 @@ fn main() {
     use objc2::MainThreadMarker;
     use objc2_foundation::NSRange;
     use waft_embedder::{
-        TextAffinity, TextEditingValue, TextInputAction, TextInputConfiguration, TextRange,
-        TextSelection,
+        TextAffinity, TextEditingValue, TextInputAction, TextInputConfiguration, TextInputType,
+        TextRange, TextSelection,
     };
     use waft_embedder_ios::test_support::{Field, Heard, heard};
 
@@ -78,7 +78,8 @@ fn main() {
     assert_eq!(heard(), []);
     assert_eq!(field.selected_text(), "ell");
 
-    // Return in a single-line field is its action alone.
+    // Return in a single-line field is its action alone, even when the return key uses the default
+    // visual label (`Unspecified` or `Newline`).
     let field = Field::new(main_thread);
     field.configure(
         &TextInputConfiguration::builder()
@@ -87,6 +88,46 @@ fn main() {
     );
     assert!(!field.takes_new_line(), "no new line goes in");
     assert_eq!(heard(), [Heard::Action(TextInputAction::Send)]);
+
+    let field = Field::new(main_thread);
+    field.configure(
+        &TextInputConfiguration::builder()
+            .input_type(TextInputType::TEXT)
+            .input_action(TextInputAction::Unspecified)
+            .build(),
+    );
+    assert!(
+        !field.takes_new_line(),
+        "single-line unspecified field must not mutate buffer with newline"
+    );
+    assert_eq!(heard(), [Heard::Action(TextInputAction::Unspecified)]);
+
+    let field = Field::new(main_thread);
+    field.configure(
+        &TextInputConfiguration::builder()
+            .input_type(TextInputType::TEXT)
+            .input_action(TextInputAction::Newline)
+            .build(),
+    );
+    assert!(
+        !field.takes_new_line(),
+        "single-line field with Newline action must not mutate buffer"
+    );
+    assert_eq!(heard(), [Heard::Action(TextInputAction::Newline)]);
+
+    // Only a multiline field configured with `Newline` lets UIKit insert `"\n"`.
+    let field = Field::new(main_thread);
+    field.configure(
+        &TextInputConfiguration::builder()
+            .input_type(TextInputType::MULTILINE)
+            .input_action(TextInputAction::Newline)
+            .build(),
+    );
+    assert!(
+        field.takes_new_line(),
+        "multiline Newline field inserts newline"
+    );
+    assert_eq!(heard(), [Heard::Action(TextInputAction::Newline)]);
 
     // Paste, copy, cut and select all route through the general pasteboard and standard edits.
     let field = Field::new(main_thread);
