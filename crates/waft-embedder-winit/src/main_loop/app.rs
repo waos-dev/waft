@@ -4,7 +4,7 @@
 
 use std::time::Instant;
 
-use waft_embedder::{EmbedderClient, OpenRequest, PickedFile};
+use waft_embedder::{AppLifecycleState, EmbedderClient, OpenRequest, PickedFile};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{Theme, Window};
 
@@ -47,6 +47,14 @@ impl<C: EmbedderClient> MainLoop<C> {
         self.client.app_lifecycle_state_changed(state);
         if let LifecycleNotice::WillBecomeActive { .. } = notice {
             self.look_at_clipboard();
+        }
+    }
+
+    /// The framework hears the lifecycle state a view the app added put the application in, if
+    /// it is another than it was in.
+    pub(super) fn report_lifecycle_change(&mut self, changed: Option<AppLifecycleState>) {
+        if let Some(state) = changed {
+            self.client.app_lifecycle_state_changed(state);
         }
     }
 

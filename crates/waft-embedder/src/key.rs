@@ -235,11 +235,51 @@ impl Display for KeyData {
     }
 }
 
+/// The answer to one key event the app forwarded to the framework
+/// ([`ViewEmbedder::send_key_data`](crate::ViewEmbedder::send_key_data)): whether the framework
+/// handled it, as Flutter's `FlutterKeyEventCallback` hears. It is answered once; dropped
+/// unanswered, as by a host that shuts down before the framework sees the key, it answers not
+/// handled, so the key goes on to what the app does with keys the framework leaves.
+pub struct KeyReply(Option<Box<dyn FnOnce(bool)>>);
+
+impl KeyReply {
+    /// A reply that hands whether the framework handled the key to `send`.
+    pub fn new(send: impl FnOnce(bool) + 'static) -> KeyReply {
+        KeyReply(Some(Box::new(send)))
+    }
+
+    pub fn answer(mut self, handled: bool) {
+        self.send(handled);
+    }
+
+    fn send(&mut self, handled: bool) {
+        if let Some(send) = self.0.take() {
+            send(handled);
+        }
+    }
+}
+
+impl Drop for KeyReply {
+    fn drop(&mut self) {
+        self.send(false);
+    }
+}
+
+impl fmt::Debug for KeyReply {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeyReply")
+            .field("answered", &self.0.is_none())
+            .finish()
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
     use std::time::Duration;
 
-    use super::{KeyData, KeyEventDeviceType, KeyEventType};
+    use super::{KeyData, KeyEventDeviceType, KeyEventType, KeyReply};
 
     #[test]
     fn to_string_names_the_plane_and_quotes_the_character() {
@@ -274,5 +314,29 @@ mod tests {
             "KeyData(type: Key Up, deviceType: Gamepad, timeStamp: 5ms, physical: 0x70004, \
              logical: 0x100000301, character: <none>, synthesized: true)"
         );
+    }
+
+    /// A reply that records each answer it hands on.
+    fn recorded_reply() -> (KeyReply, Rc<RefCell<Vec<bool>>>) {
+        let answers = Rc::new(RefCell::new(Vec::new()));
+        let reply = KeyReply::new({
+            let answers = Rc::clone(&answers);
+            move |handled| answers.borrow_mut().push(handled)
+        });
+        (reply, answers)
+    }
+
+    #[test]
+    fn a_key_reply_hands_on_its_answer_once() {
+        let (reply, answers) = recorded_reply();
+        reply.answer(true);
+        assert_eq!(*answers.borrow(), [true]);
+    }
+
+    #[test]
+    fn a_key_reply_dropped_unanswered_answers_not_handled() {
+        let (reply, answers) = recorded_reply();
+        drop(reply);
+        assert_eq!(*answers.borrow(), [false]);
     }
 }

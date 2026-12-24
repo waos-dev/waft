@@ -237,6 +237,7 @@ pub enum HapticFeedbackType {
 ///
 /// Flutter counterpart: `Brightness` (`dart:ui` `window.dart`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Brightness {
     /// The color is dark and will require a light text color to achieve readable
     /// contrast.

@@ -14,8 +14,8 @@ use waft_embedder::{
     AppExitReply, AppLifecycleState, ClipboardEvent, DragReport, EditCommand, EmbedderClient,
     Frame, Instant, KeyData, MenuId, NotificationActivation, OpenRequest, PlatformRef, PointerData,
     PointerDataPacket, PointerDataPacketConverter, PointerReport, RequestId, ServiceExtensionCall,
-    TextEditingValue, TextInputAction, TrayIconEvent, TrayIconId, ViewError, ViewFocusEvent,
-    ViewId,
+    TextEditingValue, TextInputAction, TextInputClientId, TrayIconEvent, TrayIconId, ViewError,
+    ViewFocusEvent, ViewId,
 };
 use waft_foundation::{App, AppCell, ServiceExtensions};
 use waft_gestures::GestureBinding;
@@ -352,16 +352,26 @@ impl EmbedderClient for Shell {
         self.app.wake();
     }
 
-    fn text_input_editing_value(&mut self, _view: ViewId, value: TextEditingValue) {
-        self.push(|app| TextInput::instance(app).update_editing_value(app, value));
+    fn text_input_editing_value(
+        &mut self,
+        view: ViewId,
+        client: TextInputClientId,
+        value: TextEditingValue,
+    ) {
+        self.push(|app| TextInput::instance(app).handle_editing_value(app, view, client, value));
     }
 
-    fn text_input_action(&mut self, _view: ViewId, action: TextInputAction) {
-        self.push(|app| TextInput::instance(app).perform_action(app, action));
+    fn text_input_action(
+        &mut self,
+        view: ViewId,
+        client: TextInputClientId,
+        action: TextInputAction,
+    ) {
+        self.push(|app| TextInput::instance(app).handle_action(app, view, client, action));
     }
 
-    fn text_input_closed(&mut self, _view: ViewId) {
-        self.push(|app| TextInput::instance(app).connection_closed(app));
+    fn text_input_closed(&mut self, view: ViewId, client: TextInputClientId) {
+        self.push(|app| TextInput::instance(app).handle_connection_closed(app, view, client));
     }
 
     fn system_context_menu_hidden(&mut self) {
@@ -1097,5 +1107,80 @@ mod tests {
         assert_eq!(event.view_id, IMPLICIT_VIEW_ID);
         assert_eq!(event.state, ViewFocusState::Focused);
         assert_eq!(event.direction, ViewFocusDirection::Backward);
+    }
+
+    #[test]
+    fn text_input_messages_for_a_replaced_connection_do_not_reach_the_current_one() {
+        use waft_embedder::{TextEditingValue, TextInputAction, TextInputConfiguration};
+        use waft_foundation::Handle;
+        use waft_services::{TextInput, TextInputClient};
+
+        #[derive(Default)]
+        struct RecordingClient {
+            edits: Vec<String>,
+            actions: Vec<TextInputAction>,
+            closed: bool,
+        }
+
+        impl TextInputClient for RecordingClient {
+            fn current_text_editing_value(
+                self: Handle<Self>,
+                _app: &App,
+            ) -> Option<TextEditingValue> {
+                None
+            }
+
+            fn update_editing_value(self: Handle<Self>, app: &mut App, value: TextEditingValue) {
+                app.get_mut(self).edits.push(value.text);
+            }
+
+            fn perform_action(self: Handle<Self>, app: &mut App, action: TextInputAction) {
+                app.get_mut(self).actions.push(action);
+            }
+
+            fn connection_closed(self: Handle<Self>, app: &mut App) {
+                app.get_mut(self).closed = true;
+            }
+        }
+
+        let mut shell = Shell::new(Rc::new(platform_with_a_view()), |_app| {});
+        let (first, second, field) = {
+            let mut app = shell.app();
+            let configuration = TextInputConfiguration::builder()
+                .view_id(IMPLICIT_VIEW_ID.0 as i32)
+                .build();
+            let replaced = app.create(RecordingClient::default());
+            let first = TextInput::attach(
+                &mut app,
+                replaced.as_text_input_client(),
+                configuration.clone(),
+            )
+            .client_id(&app);
+            let field = app.create(RecordingClient::default());
+            let second = TextInput::attach(&mut app, field.as_text_input_client(), configuration)
+                .client_id(&app);
+            (first, second, field)
+        };
+
+        let view = IMPLICIT_VIEW_ID;
+        shell.text_input_editing_value(view, first, TextEditingValue::new().text("stale"));
+        shell.text_input_action(view, first, TextInputAction::Done);
+        shell.text_input_closed(view, first);
+        {
+            let app = shell.app();
+            let recorded = app.get(&field);
+            assert!(recorded.edits.is_empty());
+            assert!(recorded.actions.is_empty());
+            assert!(!recorded.closed);
+        }
+
+        shell.text_input_editing_value(view, second, TextEditingValue::new().text("fresh"));
+        shell.text_input_action(view, second, TextInputAction::Send);
+        shell.text_input_closed(view, second);
+        let app = shell.app();
+        let recorded = app.get(&field);
+        assert_eq!(recorded.edits, ["fresh"]);
+        assert_eq!(recorded.actions, [TextInputAction::Send]);
+        assert!(recorded.closed);
     }
 }

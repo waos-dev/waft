@@ -15,7 +15,10 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use waft_embedder::{AppExitResponse, PointerReport, ViewFocusEvent, ViewId, ViewMetrics};
+use waft_embedder::{
+    AppExitResponse, ClipboardEvent, EditCommand, KeyData, KeyReply, PointerReport,
+    TextEditingValue, TextInputAction, TextInputClientId, ViewFocusEvent, ViewId, ViewMetrics,
+};
 use winit::window::WindowId;
 
 use crate::main_loop::MainLoopEvent;
@@ -75,10 +78,29 @@ pub(crate) enum EmbedderRequest {
     SetViewInSight(ViewId, bool),
     /// Remove a view the app added: Flutter's `RemoveView`.
     RemoveView(ViewId),
+    /// The window of a view the app added, which the view's host keeps, changed.
+    WindowChanged(ViewId),
+    /// The user asked to close the window of a view the app added, which the view's host keeps.
+    RequestClose(ViewId),
     /// Hand the framework what the app says pointing devices did: Flutter's `SendPointerEvent`.
     SendPointerReports(Vec<PointerReport>),
     /// Hand the framework a view's focus change the app reports: Flutter's `SendViewFocusEvent`.
     SendViewFocusEvent(ViewFocusEvent),
+    /// Hand the framework a key event the app reports, and the app whether the framework handled
+    /// it: Flutter's `SendKeyEvent`.
+    SendKeyData(KeyData, KeyReply),
+    /// Hand a text field of a view the app added the value the app's input method edited for its
+    /// client.
+    SendTextInputEditingValue(ViewId, TextInputClientId, TextEditingValue),
+    /// Hand a text field of a view the app added the action the user chose in the app's input
+    /// method for its client.
+    SendTextInputAction(ViewId, TextInputClientId, TextInputAction),
+    /// The app's input method closed the client of a text field of a view the app added.
+    SendTextInputClosed(ViewId, TextInputClientId),
+    /// Hand a view the app added the copy, cut or paste the user chose through the app's command.
+    SendClipboardEvent(ViewId, ClipboardEvent),
+    /// Hand a view the app added the edit command the user chose through the app's command.
+    SendEditCommand(ViewId, EditCommand),
 }
 
 /// The requests sent and not served yet, oldest first. Main thread.

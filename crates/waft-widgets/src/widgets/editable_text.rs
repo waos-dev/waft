@@ -7802,6 +7802,112 @@ mod tests {
         assert_eq!(controller.value(&cell.borrow()).text, "");
     }
 
+    /// The app's window, with a view embedded in it that shows a focused field, all of its text
+    /// selected; and another window of the app's.
+    struct FieldInAnEmbeddedView {
+        tester: WidgetTester,
+        controller: Ref<TextEditingController>,
+    }
+
+    impl FieldInAnEmbeddedView {
+        const WINDOW: waft_embedder::ViewId = waft_embedder::ViewId(1);
+        const EMBEDDED: waft_embedder::ViewId = waft_embedder::ViewId(2);
+        const OTHER_WINDOW: waft_embedder::ViewId = waft_embedder::ViewId(3);
+
+        fn new(text: &str) -> FieldInAnEmbeddedView {
+            let window_of = |id| {
+                let view = waft_test::TestView::new(800.0, 600.0).with_id(id);
+                waft_test::TestWindow::around(view, waft_embedder::WindowConfig::default())
+            };
+            let [window, other_window] = [Self::WINDOW, Self::OTHER_WINDOW].map(window_of);
+            let host = waft_test::TestViewHost::in_window(Rc::clone(&window) as _);
+            let embedded: waft_embedder::ViewRef = Rc::new(
+                waft_test::TestView::new(400.0, 300.0)
+                    .with_id(Self::EMBEDDED)
+                    .with_host(Rc::new(host)),
+            );
+            let platform = waft_test::TestPlatform::new()
+                .with_clipboard(Rc::new(waft_test::MockClipboard::new()))
+                .with_view(Rc::clone(window.test_view()) as _)
+                .with_view(Rc::clone(&embedded))
+                .with_view(Rc::clone(other_window.test_view()) as _);
+            let mut tester = WidgetTester::for_app(platform);
+            let (controller, focus_node) = tester.update(|app| {
+                let controller = TextEditingController::new(app).text(app, text);
+                let focus_node = FocusNode::new(app);
+                let editable = EditableText::new(
+                    controller.erase(),
+                    focus_node.erase(),
+                    TextStyle::new(),
+                    Color::from_argb(255, 255, 0, 0),
+                    Color::from_argb(255, 128, 128, 128),
+                );
+                let field = Directionality::new(TextDirection::Ltr, editable);
+                let tree = crate::view::View::new(embedded, field).into_widget();
+                crate::binding::run_widget(app, tree);
+                (controller, focus_node)
+            });
+            tester.pump_by(Duration::ZERO);
+            tester.update(|app| focus_node.request_focus(app, None));
+            tester.pump();
+            let everything = TextSelection::new(0, utf16_len(text));
+            tester.update(|app| controller.set_selection(app, everything));
+            FieldInAnEmbeddedView { tester, controller }
+        }
+
+        fn text(&self) -> String {
+            let app = self.tester.cell.borrow();
+            self.controller.value(&app).text.clone()
+        }
+
+        /// The host's menu cuts in `view`; what the app wrote for it, if anything.
+        fn cut_in(&mut self, view: waft_embedder::ViewId) -> Option<String> {
+            let written = waft_test::MockClipboard::new();
+            let request = waft_embedder::CopyRequest::new({
+                let into = written.clone();
+                move |items, options| waft_embedder::Clipboard::write(&into, items, options)
+            });
+            let cut = waft_embedder::ClipboardEvent::Cut(request);
+            waft_embedder::EmbedderClient::clipboard_event(self.tester.shell(), view, cut);
+            self.tester.pump();
+            written.clipboard_data()
+        }
+
+        /// The host's menu deletes in `view`.
+        fn delete_in(&mut self, view: waft_embedder::ViewId) {
+            let delete = waft_embedder::EditCommand::Delete;
+            waft_embedder::EmbedderClient::edit_command(self.tester.shell(), view, delete);
+            self.tester.pump();
+        }
+    }
+
+    #[test]
+    fn edit_commands_for_a_window_reach_a_field_in_a_view_embedded_in_it() {
+        let mut field = FieldInAnEmbeddedView::new("typed");
+        let cut = field.cut_in(FieldInAnEmbeddedView::WINDOW);
+        assert_eq!(cut.as_deref(), Some("typed"));
+        assert_eq!(field.text(), "");
+
+        let mut field = FieldInAnEmbeddedView::new("typed");
+        field.delete_in(FieldInAnEmbeddedView::WINDOW);
+        assert_eq!(field.text(), "");
+    }
+
+    #[test]
+    fn edit_commands_for_the_fields_own_view_reach_it() {
+        let mut field = FieldInAnEmbeddedView::new("typed");
+        field.delete_in(FieldInAnEmbeddedView::EMBEDDED);
+        assert_eq!(field.text(), "");
+    }
+
+    #[test]
+    fn edit_commands_for_another_window_do_not_reach_the_focused_field() {
+        let mut field = FieldInAnEmbeddedView::new("typed");
+        assert_eq!(field.cut_in(FieldInAnEmbeddedView::OTHER_WINDOW), None);
+        field.delete_in(FieldInAnEmbeddedView::OTHER_WINDOW);
+        assert_eq!(field.text(), "typed");
+    }
+
     #[test]
     fn editable_text_builds_a_render_editable() {
         let cell = AppCell::new();

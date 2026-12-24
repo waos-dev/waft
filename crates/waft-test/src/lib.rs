@@ -63,7 +63,7 @@ pub use notifications::MockNotifications;
 #[cfg(debug_assertions)]
 pub use objects::{ObjectSnapshot, assert_no_new_objects, object_snapshot};
 pub use opener::{MockOpener, Opened};
-pub use platform::{TestDispatcher, TestPlatform};
+pub use platform::{TestDispatcher, TestPlatform, ViewEmbedderCall};
 pub use png_bytes::encode_png;
 pub use time_zone::TestTimeZone;
 pub use view::{IMPLICIT_VIEW_ID, MetricsListener, TestView};

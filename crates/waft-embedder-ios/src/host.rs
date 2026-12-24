@@ -27,8 +27,8 @@ use objc2_foundation::NSURL;
 use objc2_ui_kit::UIWindowScene;
 use waft_embedder::{
     AppLifecycleState, EmbedderClient, Frame, FrameVsync, KeyData, NotificationActivation,
-    PlatformRef, PointerReport, RequestId, TextEditingValue, TextInputAction, View, ViewError,
-    ViewFocusDirection, ViewFocusEvent, ViewFocusState, ViewId,
+    PlatformRef, PointerReport, RequestId, TextEditingValue, TextInputAction, TextInputClientId,
+    View, ViewError, ViewFocusDirection, ViewFocusEvent, ViewFocusState, ViewId,
 };
 use waft_embedder_apple::abort_on_panic;
 
@@ -87,12 +87,12 @@ pub(crate) enum HostEvent {
     ClipboardMayHaveChanged,
     /// The user clicked one of the app's notifications.
     NotificationActivated(NotificationActivation),
-    /// The keyboard edited the field of the view numbered by this id: its value now.
-    TextEdited(ViewId, TextEditingValue),
-    /// The keyboard's return key asked the field of the view numbered by this id for its action.
-    TextInputAction(ViewId, TextInputAction),
-    /// The field of the view numbered by this id gave up the keyboard of its own accord.
-    TextInputClosed(ViewId),
+    /// The keyboard edited the field of this client in this view: its value now.
+    TextEdited(ViewId, TextInputClientId, TextEditingValue),
+    /// The keyboard's return key asked the field of this client in this view for its action.
+    TextInputAction(ViewId, TextInputClientId, TextInputAction),
+    /// The field of this client in this view gave up the keyboard of its own accord.
+    TextInputClosed(ViewId, TextInputClientId),
 }
 
 /// The host as the main thread's callers reach it, whatever its client.
@@ -502,9 +502,13 @@ impl<C: EmbedderClient> Serve for Host<C> {
             HostEvent::NotificationActivated(activation) => {
                 self.client.notification_activated(activation)
             }
-            HostEvent::TextEdited(view, value) => self.client.text_input_editing_value(view, value),
-            HostEvent::TextInputAction(view, action) => self.client.text_input_action(view, action),
-            HostEvent::TextInputClosed(view) => self.client.text_input_closed(view),
+            HostEvent::TextEdited(view, client, value) => {
+                self.client.text_input_editing_value(view, client, value)
+            }
+            HostEvent::TextInputAction(view, client, action) => {
+                self.client.text_input_action(view, client, action)
+            }
+            HostEvent::TextInputClosed(view, client) => self.client.text_input_closed(view, client),
         }
         self.keep_pace();
     }

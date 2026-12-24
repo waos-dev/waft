@@ -3000,7 +3000,12 @@ pub(crate) mod tests {
     }
 
     impl TextInputHost for EditingHost {
-        fn set_client(&self, _configuration: &TextInputConfiguration) {}
+        fn set_client(
+            &self,
+            _client: waft_embedder::TextInputClientId,
+            _configuration: &TextInputConfiguration,
+        ) {
+        }
 
         fn show(&self) {}
 

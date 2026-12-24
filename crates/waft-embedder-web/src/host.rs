@@ -120,20 +120,22 @@ async fn run_async<C: EmbedderClient + 'static>(
         }
     }));
     let weak = Rc::downgrade(&host);
-    view.set_text_input_listener(Rc::new(move |event| {
+    view.set_text_input_listener(Rc::new(move |text_input_client, event| {
         let Some(host) = weak.upgrade() else {
             return;
         };
         match event {
             TextInputNotify::Value(value) => {
-                host.client
-                    .borrow_mut()
-                    .text_input_editing_value(CANVAS_VIEW, value);
+                host.client.borrow_mut().text_input_editing_value(
+                    CANVAS_VIEW,
+                    text_input_client,
+                    value,
+                );
             }
             TextInputNotify::Action(action) => {
                 host.client
                     .borrow_mut()
-                    .text_input_action(CANVAS_VIEW, action);
+                    .text_input_action(CANVAS_VIEW, text_input_client, action);
             }
         }
     }));

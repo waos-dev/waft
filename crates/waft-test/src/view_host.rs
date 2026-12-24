@@ -6,8 +6,8 @@ use std::cell::RefCell;
 
 use waft_embedder::{
     Matrix4, Rect, SelectionRect, Size, SystemBars, SystemBarsBehavior, SystemMouseCursorKind,
-    SystemUiOverlayStyle, TextEditingValue, TextInputConfiguration, TextInputHost,
-    ViewFocusDirection, ViewFocusState, ViewHost,
+    SystemUiOverlayStyle, TextEditingValue, TextInputClientId, TextInputConfiguration,
+    TextInputHost, ViewFocusDirection, ViewFocusState, ViewHost, WindowRef,
 };
 
 /// A view's host that records what the view asks of the system, as `flutter_test`'s
@@ -22,9 +22,21 @@ pub struct TestViewHost {
     framework_handles_back: RefCell<Vec<bool>>,
     overlay_styles: RefCell<Vec<SystemUiOverlayStyle>>,
     bars_shown: RefCell<Vec<BarsShown>>,
+    /// The window the host keeps around the view, for a view the app adds.
+    window: Option<WindowRef>,
 }
 
 impl TestViewHost {
+    /// A host that keeps `window` around its view, or shows the view in `window` beside the
+    /// window's own: for a view the app adds
+    /// ([`TestView::with_host`](crate::TestView::with_host)).
+    pub fn in_window(window: WindowRef) -> TestViewHost {
+        TestViewHost {
+            window: Some(window),
+            ..TestViewHost::default()
+        }
+    }
+
     /// Each cursor shown over the view, with the device it was shown for, oldest first.
     pub fn cursors(&self) -> Vec<(i64, SystemMouseCursorKind)> {
         self.cursors.borrow().clone()
@@ -86,6 +98,10 @@ impl ViewHost for TestViewHost {
     fn system_bars(&self) -> Option<&dyn SystemBars> {
         Some(self)
     }
+
+    fn window(&self) -> Option<WindowRef> {
+        self.window.clone()
+    }
 }
 
 impl SystemBars for TestViewHost {
@@ -107,7 +123,7 @@ impl SystemBars for TestViewHost {
 /// What a [`TestViewHost`]'s text input was asked.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TextInputCall {
-    SetClient(TextInputConfiguration),
+    SetClient(TextInputClientId, TextInputConfiguration),
     Show,
     UpdateConfig(TextInputConfiguration),
     ClearClient,
@@ -132,8 +148,8 @@ impl RecordingTextInput {
 }
 
 impl TextInputHost for RecordingTextInput {
-    fn set_client(&self, configuration: &TextInputConfiguration) {
-        self.record(TextInputCall::SetClient(configuration.clone()));
+    fn set_client(&self, client: TextInputClientId, configuration: &TextInputConfiguration) {
+        self.record(TextInputCall::SetClient(client, configuration.clone()));
     }
 
     fn show(&self) {

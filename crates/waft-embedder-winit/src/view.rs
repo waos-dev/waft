@@ -59,6 +59,9 @@ pub(crate) struct WinitView {
     /// Whether the view owes the compositor a present of its last scene, for a composition layer
     /// a producer presented, on a system that shows that present only with the view's.
     present_owed: Cell<bool>,
+    /// Whether the view was removed (`remove`), which is in no window from now on, not even the
+    /// one its holder's host keeps around it.
+    removed: Cell<bool>,
 }
 
 impl WinitView {
@@ -81,6 +84,7 @@ impl WinitView {
             initial_data: None,
             window_handle: RefCell::new(Weak::new()),
             present_owed: Cell::new(false),
+            removed: Cell::new(false),
         }
     }
 
@@ -142,6 +146,7 @@ impl WinitView {
     pub(crate) fn remove(&self) {
         self.rasterizer.borrow_mut().remove_layer();
         *self.window_handle.borrow_mut() = Weak::new();
+        self.removed.set(true);
     }
 
     /// The system asked for the window's next frame: the last scene is drawn again if the
@@ -274,8 +279,15 @@ impl View for WinitView {
         self.request_id
     }
 
+    /// The window the host made around the view, else the window its holder's host keeps around
+    /// it, for a view the app added; none once the view is removed.
     fn window(&self) -> Option<WindowRef> {
-        let handle = self.window_handle.borrow().upgrade()?;
-        Some(handle as WindowRef)
+        if self.removed.get() {
+            return None;
+        }
+        match self.window_handle.borrow().upgrade() {
+            Some(handle) => Some(handle as WindowRef),
+            None => self.host.window(),
+        }
     }
 }

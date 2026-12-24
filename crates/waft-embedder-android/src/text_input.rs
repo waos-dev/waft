@@ -13,12 +13,13 @@
 //! editing value has one owner.
 //!
 //! Each activity has a text input view of its own, and the native methods are the process's: so
-//! each activity's is given the id of the host's view it types into as the activity is attached to
-//! the view ([`AndroidTextInput::types_into`]), and hands it back with everything it tells, as the Java side of Flutter's embedding carries its
-//! shell's id into each native call (`FlutterJNI.nativeShellHolderId`). Flutter has no counterpart
-//! for the rest, since its engine has one activity at a time: what the keyboards did is one queue
-//! for the app, in the order they did it, each event naming its view, and it wakes the app's one
-//! loop. A later editor must not key anything here by "the" activity.
+//! each field the view starts is given the number of its connection, the client the framework
+//! gave it (`TextInputHost::set_client`), which the view hands back with everything it tells of the
+//! field, as Flutter's Android `TextInputPlugin` sends its input target's client id with each
+//! message; the framework drops what was meant for a client it has since replaced. Flutter has no
+//! counterpart for the rest, since its engine has one activity at a time: what the keyboards did is
+//! one queue for the app, in the order they did it, each event naming its client, and it wakes the
+//! app's one loop. A later editor must not key anything here by "the" activity.
 //!
 //! A key the host leaves unhandled reaches the view while a field takes text, which types it in;
 //! a key the keyboard takes never reaches the host. Under an activity that is not Waft's there is
@@ -34,11 +35,10 @@ use std::sync::{LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 use jni::errors::LogErrorAndDefault;
 use jni::objects::{JObject, JValue};
 use jni::sys::jint;
-use jni::sys::jlong;
 use jni::{Env, EnvUnowned, NativeMethod, jni_sig, jni_str};
 use waft_embedder::{
-    Matrix4, Rect, Size, TextEditingValue, TextInputAction, TextInputConfiguration, TextInputHost,
-    TextRange, TextSelection, ViewId,
+    Matrix4, Rect, Size, TextEditingValue, TextInputAction, TextInputClientId,
+    TextInputConfiguration, TextInputHost, TextRange, TextSelection,
 };
 
 use crate::activity::AttachedActivity;
@@ -52,10 +52,11 @@ use crate::loop_waker::wake_app_loop;
 const TEXT_INPUT_VIEW: &str = "rs.waft.WaftTextInput";
 
 /// What the keyboards did since the loop last looked, in the order they did it, each to the field
-/// of the view it names.
-static TYPED: LazyLock<Mutex<Vec<(ViewId, TextInputEvent)>>> = LazyLock::new(Mutex::default);
+/// of the client it names.
+static TYPED: LazyLock<Mutex<Vec<(TextInputClientId, TextInputEvent)>>> =
+    LazyLock::new(Mutex::default);
 
-/// Something a keyboard did to the field that takes text in a view.
+/// Something a keyboard did to the field that takes text.
 pub(crate) enum TextInputEvent {
     /// The field's value as the keyboard left it.
     Edited(TextEditingValue),
@@ -63,17 +64,17 @@ pub(crate) enum TextInputEvent {
     Action(TextInputAction),
 }
 
-/// What the keyboards did since the last call, and in which view.
-pub(crate) fn take() -> Vec<(ViewId, TextInputEvent)> {
+/// What the keyboards did since the last call, and to which client's field.
+pub(crate) fn take() -> Vec<(TextInputClientId, TextInputEvent)> {
     std::mem::take(&mut *locked(&TYPED))
 }
 
 /// A view's text input, through the text input view of the activity attached to the view.
 pub(crate) struct AndroidTextInput {
     activity: AttachedActivity,
-    /// The current client's configuration, from `set_client` to `clear_client`, which `show`
+    /// The current client and its configuration, from `set_client` to `clear_client`, which `show`
     /// shows the keyboard for again.
-    configuration: RefCell<Option<TextInputConfiguration>>,
+    current: RefCell<Option<(TextInputClientId, TextInputConfiguration)>>,
 }
 
 impl AndroidTextInput {
@@ -85,14 +86,13 @@ impl AndroidTextInput {
     ) -> Option<AndroidTextInput> {
         the_keyboard_is_heard(application).then_some(AndroidTextInput {
             activity,
-            configuration: RefCell::new(None),
+            current: RefCell::new(None),
         })
     }
 
-    /// What a keyboard does through the attached activity's text input view is told as done to
-    /// `view` from now on.
-    pub(crate) fn types_into(&self, view: ViewId) {
-        self.tell_view("attach", |env, text_input| attach(env, text_input, view));
+    /// The client whose field takes text in the view, from `set_client` to `clear_client`.
+    pub(crate) fn client(&self) -> Option<TextInputClientId> {
+        self.current.borrow().as_ref().map(|(client, _)| *client)
     }
 
     /// Calls `method` on the text input view, which carries it out on the main thread.
@@ -111,9 +111,14 @@ impl AndroidTextInput {
 type CallResult = jni::errors::Result<()>;
 
 impl AndroidTextInput {
-    /// Has the field take text, the keyboard told of it as `editor_info` maps its configuration,
-    /// and shows the keyboard; for the field that takes text, shows the keyboard again.
-    fn start(&self, configuration: &TextInputConfiguration) {
+    /// Has the field of the current client take text, the keyboard told of it as `editor_info`
+    /// maps its configuration, and shows the keyboard; for the field that takes text, shows the
+    /// keyboard again. Nothing while no client is connected.
+    fn start(&self) {
+        let current = self.current.borrow();
+        let Some((client, configuration)) = current.as_ref() else {
+            return;
+        };
         let info = EditorInfo::of(configuration);
         self.tell_view("start", |env, view| {
             let label = match &info.action_label {
@@ -123,8 +128,9 @@ impl AndroidTextInput {
             env.call_method(
                 view,
                 jni_str!("start"),
-                jni_sig!("(IILjava/lang/String;)V"),
+                jni_sig!("(IIILjava/lang/String;)V"),
                 &[
+                    JValue::Int(client.0),
                     JValue::Int(info.input_type),
                     JValue::Int(info.ime_options),
                     JValue::Object(&label),
@@ -144,24 +150,24 @@ impl AndroidTextInput {
 }
 
 impl TextInputHost for AndroidTextInput {
-    fn set_client(&self, configuration: &TextInputConfiguration) {
-        *self.configuration.borrow_mut() = Some(configuration.clone());
-        self.start(configuration);
+    fn set_client(&self, client: TextInputClientId, configuration: &TextInputConfiguration) {
+        *self.current.borrow_mut() = Some((client, configuration.clone()));
+        self.start();
     }
 
     fn show(&self) {
-        let configuration = self.configuration.borrow().clone();
-        if let Some(configuration) = configuration {
-            self.start(&configuration);
-        }
+        self.start();
     }
 
     fn update_config(&self, configuration: &TextInputConfiguration) {
-        self.set_client(configuration);
+        if let Some((_, current)) = self.current.borrow_mut().as_mut() {
+            *current = configuration.clone();
+        }
+        self.start();
     }
 
     fn clear_client(&self) {
-        self.configuration.borrow_mut().take();
+        self.current.borrow_mut().take();
         self.stop();
     }
 
@@ -213,43 +219,42 @@ fn text_input_view<'local>(
     .l()
 }
 
-/// Gives Waft's text input view the id of the host's view it types into, which it hands back with
-/// what it tells.
-fn attach(env: &mut Env<'_>, text_input: &JObject<'_>, view: ViewId) -> CallResult {
-    env.call_method(
-        text_input,
-        jni_str!("attach"),
-        jni_sig!("(J)V"),
-        &[JValue::Long(view.0 as jlong)],
-    )
-    .map(drop)
-}
-
 /// Registers the text input view's `onEditingState` and `onEditorAction`, which a view calls on
 /// the main thread, once for the process, and answers whether they are registered: not in a
-/// package without the view.
+/// package without the view, nor in one whose view another version of waft-cli compiled, with
+/// other native methods. The app then takes no text, which the log says.
 fn the_keyboard_is_heard(application: &Application) -> bool {
     static HEARD: OnceLock<bool> = OnceLock::new();
-    *HEARD.get_or_init(|| register_native_methods(application).is_ok())
+    *HEARD.get_or_init(|| {
+        let registered = register_native_methods(application);
+        if let Err(error) = &registered {
+            warn_to_log!(
+                "waft: no keyboard types into this app: the native methods of {TEXT_INPUT_VIEW} \
+                 could not be registered ({error}). waft-cli compiles that class into the app: \
+                 build it with cargo waft, of the version of the waft crates it uses"
+            );
+        }
+        registered.is_ok()
+    })
 }
 
 fn register_native_methods(application: &Application) -> CallResult {
     let methods = [
-        // SAFETY: `on_editing_state` takes the arguments `(JLjava/lang/String;IIII)V` names, as an
+        // SAFETY: `on_editing_state` takes the arguments `(ILjava/lang/String;IIII)V` names, as an
         // instance method's native function does.
         unsafe {
             NativeMethod::from_raw_parts(
                 jni_str!("onEditingState"),
-                jni_str!("(JLjava/lang/String;IIII)V"),
+                jni_str!("(ILjava/lang/String;IIII)V"),
                 on_editing_state as *mut std::ffi::c_void,
             )
         },
-        // SAFETY: `on_editor_action` takes the arguments `(JI)V` names, as an instance method's
+        // SAFETY: `on_editor_action` takes the arguments `(II)V` names, as an instance method's
         // native function does.
         unsafe {
             NativeMethod::from_raw_parts(
                 jni_str!("onEditorAction"),
-                jni_str!("(JI)V"),
+                jni_str!("(II)V"),
                 on_editor_action as *mut std::ffi::c_void,
             )
         },
@@ -259,12 +264,11 @@ fn register_native_methods(application: &Application) -> CallResult {
 }
 
 /// What a text input view's `onEditingState` hands on, on the main thread: the value of the field
-/// of the view numbered `view` as the keyboard left it, its offsets UTF-16's, as the framework's
-/// are.
+/// of connection `client` as the keyboard left it, its offsets UTF-16's, as the framework's are.
 extern "system" fn on_editing_state<'local>(
     mut env: EnvUnowned<'local>,
     _text_input: JObject<'local>,
-    view: jlong,
+    client: jint,
     text: JObject<'local>,
     selection_start: jint,
     selection_end: jint,
@@ -277,22 +281,22 @@ extern "system" fn on_editing_state<'local>(
             selection: TextSelection::new(selection_start, selection_end),
             composing: composing_range(composing_start, composing_end),
         };
-        hand_on(view, TextInputEvent::Edited(value));
+        hand_on(client, TextInputEvent::Edited(value));
         Ok(())
     })
     .resolve::<LogErrorAndDefault>();
 }
 
-/// What a text input view's `onEditorAction` hands on, on the main thread, for the field of the
-/// view numbered `view`.
+/// What a text input view's `onEditorAction` hands on, on the main thread, for the field of
+/// connection `client`.
 extern "system" fn on_editor_action<'local>(
     mut env: EnvUnowned<'local>,
     _text_input: JObject<'local>,
-    view: jlong,
+    client: jint,
     code: jint,
 ) {
     env.with_env(|_env| -> CallResult {
-        hand_on(view, TextInputEvent::Action(editor_info::action_of(code)));
+        hand_on(client, TextInputEvent::Action(editor_info::action_of(code)));
         Ok(())
     })
     .resolve::<LogErrorAndDefault>();
@@ -307,9 +311,9 @@ fn composing_range(start: jint, end: jint) -> TextRange {
     }
 }
 
-/// Sets `event` down for the loop as done in the view numbered `view`, and wakes it.
-fn hand_on(view: jlong, event: TextInputEvent) {
-    locked(&TYPED).push((ViewId(view as u64), event));
+/// Sets `event` down for the loop as done to the field of connection `client`, and wakes it.
+fn hand_on(client: jint, event: TextInputEvent) {
+    locked(&TYPED).push((TextInputClientId(client), event));
     wake_app_loop();
 }
 

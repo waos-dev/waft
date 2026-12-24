@@ -6,14 +6,15 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use waft_embedder::{
-    AppExit, AppLifecycleState, Brightness, Cameras, CaptionSettings, Clipboard, CompositionLayer,
-    Compositor, Dispatcher, DockMenu, EmbeddedView, FileDialogs, Files, FontSource, GpuId, Haptics,
-    HardwareBuffer, HardwareBufferAllocator, HostEmbeddedView, HostGpu, HttpClient, Image,
-    ImageCodecFuture, ImageDecodeError, Instant, MediaAssets, MenuBar, Notifications, Offset,
-    Opener, Picture, Platform, Players, PointerReport, PopupMenus, RequestId, Restoration, Screen,
-    Screens, SignedDuration, SystemChrome, SystemContextMenu, SystemGpu, TargetPlatform,
-    TextServices, TrayIcons, VideoFrame, VideoFrameReaders, View, ViewEmbedder, ViewError,
-    ViewFocusEvent, ViewHost, ViewId, ViewMetrics, ViewRef, WindowConfig,
+    AppExit, AppLifecycleState, Brightness, Cameras, CaptionSettings, Clipboard, ClipboardEvent,
+    CompositionLayer, Compositor, Dispatcher, DockMenu, EditCommand, EmbeddedView, FileDialogs,
+    Files, FontSource, GpuId, Haptics, HardwareBuffer, HardwareBufferAllocator, HostEmbeddedView,
+    HostGpu, HttpClient, Image, ImageCodecFuture, ImageDecodeError, Instant, KeyData, KeyReply,
+    MediaAssets, MenuBar, Notifications, Offset, Opener, Picture, Platform, Players, PointerReport,
+    PopupMenus, RequestId, Restoration, Screen, Screens, SignedDuration, SystemChrome,
+    SystemContextMenu, SystemGpu, TargetPlatform, TextEditingValue, TextInputAction,
+    TextInputClientId, TextServices, TrayIcons, VideoFrame, VideoFrameReaders, View, ViewEmbedder,
+    ViewError, ViewFocusEvent, ViewHost, ViewId, ViewMetrics, ViewRef, WindowConfig,
 };
 
 use waft_embedder::image_codecs::{ImageCodecs, ImageError, ImageErrorKind, ImageFuture};
@@ -63,6 +64,8 @@ pub struct TestPlatform {
     /// The views the app added on layers and has not removed, in the order it added them, which
     /// each view's handle removes its view from as it is dropped.
     added_views: Rc<RefCell<Vec<Rc<TestView>>>>,
+    /// What the app told the view embedder, which each view's handle adds to.
+    view_embedder_calls: Rc<RefCell<Vec<ViewEmbedderCall>>>,
     /// The view of each frame asked for since the test last took them, in the order asked.
     frame_requests: RefCell<Vec<ViewId>>,
     dispatcher: Arc<TestDispatcher>,
@@ -122,6 +125,7 @@ impl TestPlatform {
             views: RefCell::default(),
             next_request: Cell::new(1),
             added_views: Rc::default(),
+            view_embedder_calls: Rc::default(),
             frame_requests: RefCell::default(),
             dispatcher: Arc::new(TestDispatcher::default()),
             font_source: Rc::new(|| Box::new(TestFontSource::new())),
@@ -236,6 +240,16 @@ impl TestPlatform {
     /// The views the app added on layers and has not removed, in the order it added them.
     pub fn added_views(&self) -> Vec<Rc<TestView>> {
         self.added_views.borrow().clone()
+    }
+
+    /// What the app told the view embedder of the views it added, and the input it sent through
+    /// it, oldest first.
+    pub fn view_embedder_calls(&self) -> Vec<ViewEmbedderCall> {
+        self.view_embedder_calls.borrow().clone()
+    }
+
+    fn record(&self, call: ViewEmbedderCall) {
+        self.view_embedder_calls.borrow_mut().push(call);
     }
 
     /// Gives the app `view` while it runs, as an embedder adds one; the test tells the
@@ -849,9 +863,44 @@ impl Platform for TestPlatform {
     }
 }
 
+/// Something the app told the platform's view embedder, of a view it added or as input for any
+/// view, in the order it did ([`TestPlatform::view_embedder_calls`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ViewEmbedderCall {
+    /// [`EmbeddedView::set_metrics`].
+    Metrics(ViewId, ViewMetrics),
+    /// [`EmbeddedView::set_in_sight`].
+    InSight(ViewId, bool),
+    /// [`EmbeddedView::window_changed`].
+    WindowChanged(ViewId),
+    /// [`EmbeddedView::request_close`].
+    CloseRequested(ViewId),
+    /// [`ViewEmbedder::send_pointer_reports`].
+    PointerReports(Vec<PointerReport>),
+    /// [`ViewEmbedder::send_view_focus_event`].
+    ViewFocus(ViewFocusEvent),
+    /// [`ViewEmbedder::send_key_data`].
+    Key(KeyData),
+    /// [`EmbeddedView::send_text_input_editing_value`].
+    TextInputEditingValue(ViewId, TextInputClientId, TextEditingValue),
+    /// [`EmbeddedView::send_text_input_action`].
+    TextInputAction(ViewId, TextInputClientId, TextInputAction),
+    /// [`EmbeddedView::send_text_input_closed`].
+    TextInputClosed(ViewId, TextInputClientId),
+    /// [`EmbeddedView::send_clipboard_event`] with a copy.
+    Copy(ViewId),
+    /// [`EmbeddedView::send_clipboard_event`] with a cut.
+    Cut(ViewId),
+    /// [`EmbeddedView::send_clipboard_event`] with a paste.
+    Paste(ViewId),
+    /// [`EmbeddedView::send_edit_command`].
+    EditCommand(ViewId, EditCommand),
+}
+
 /// The views the app adds on layers, made at once at the metrics the app gives, and removed as
-/// their handles are dropped. The metrics, sight and input the app sends them later go nowhere: a
-/// test hands the framework what a host would make of them itself.
+/// their handles are dropped. What the app tells them later, and the input it sends, is recorded
+/// ([`TestPlatform::view_embedder_calls`]) and goes no further: a test hands the framework what a host would
+/// make of it itself. A key the app sends is answered unhandled, as the framework never saw it.
 impl ViewEmbedder for TestPlatform {
     fn add_view(
         &self,
@@ -861,40 +910,98 @@ impl ViewEmbedder for TestPlatform {
         initial_data: Option<String>,
     ) -> Result<EmbeddedView, ViewError> {
         let id = self.take_request_id();
-        let view = TestView::with_metrics(metrics)
-            .with_id(view_of_request(id))
-            .with_request(id, initial_data)
-            .with_host(host);
-        self.added_views.borrow_mut().push(Rc::new(view));
+        let view = Rc::new(
+            TestView::with_metrics(metrics)
+                .with_id(view_of_request(id))
+                .with_request(id, initial_data)
+                .with_host(host),
+        );
+        self.added_views.borrow_mut().push(Rc::clone(&view));
         let added = AddedView {
-            view: view_of_request(id),
+            view: Rc::clone(&view),
             added_views: Rc::downgrade(&self.added_views),
+            view_embedder_calls: Rc::clone(&self.view_embedder_calls),
         };
-        Ok(EmbeddedView::new(id, Box::new(added)))
+        Ok(EmbeddedView::new(id, view, Box::new(added)))
     }
 
-    fn send_pointer_reports(&self, _reports: Vec<PointerReport>) {}
+    fn send_pointer_reports(&self, reports: Vec<PointerReport>) {
+        self.record(ViewEmbedderCall::PointerReports(reports));
+    }
 
-    fn send_view_focus_event(&self, _event: ViewFocusEvent) {}
+    fn send_view_focus_event(&self, event: ViewFocusEvent) {
+        self.record(ViewEmbedderCall::ViewFocus(event));
+    }
+
+    fn send_key_data(&self, data: KeyData, reply: KeyReply) {
+        self.record(ViewEmbedderCall::Key(data));
+        reply.answer(false);
+    }
 }
 
 /// The test platform's side of a view the app added: dropping its handle removes it from the
-/// platform's views.
+/// platform's views, and from the window its host keeps.
 struct AddedView {
-    view: ViewId,
+    view: Rc<TestView>,
     added_views: Weak<RefCell<Vec<Rc<TestView>>>>,
+    view_embedder_calls: Rc<RefCell<Vec<ViewEmbedderCall>>>,
+}
+
+impl AddedView {
+    /// Records the call `call` makes of the view's id.
+    fn record(&self, call: impl FnOnce(ViewId) -> ViewEmbedderCall) {
+        let call = call(self.view.id());
+        self.view_embedder_calls.borrow_mut().push(call);
+    }
 }
 
 impl HostEmbeddedView for AddedView {
-    fn set_metrics(&self, _metrics: ViewMetrics) {}
+    fn set_metrics(&self, metrics: ViewMetrics) {
+        self.record(|view| ViewEmbedderCall::Metrics(view, metrics));
+    }
 
-    fn set_in_sight(&self, _in_sight: bool) {}
+    fn set_in_sight(&self, in_sight: bool) {
+        self.record(|view| ViewEmbedderCall::InSight(view, in_sight));
+    }
+
+    fn window_changed(&self) {
+        self.record(ViewEmbedderCall::WindowChanged);
+    }
+
+    fn request_close(&self) {
+        self.record(ViewEmbedderCall::CloseRequested);
+    }
+
+    fn send_text_input_editing_value(&self, client: TextInputClientId, value: TextEditingValue) {
+        self.record(|view| ViewEmbedderCall::TextInputEditingValue(view, client, value));
+    }
+
+    fn send_text_input_action(&self, client: TextInputClientId, action: TextInputAction) {
+        self.record(|view| ViewEmbedderCall::TextInputAction(view, client, action));
+    }
+
+    fn send_text_input_closed(&self, client: TextInputClientId) {
+        self.record(|view| ViewEmbedderCall::TextInputClosed(view, client));
+    }
+
+    fn send_clipboard_event(&self, event: ClipboardEvent) {
+        self.record(match event {
+            ClipboardEvent::Copy(_) => ViewEmbedderCall::Copy,
+            ClipboardEvent::Cut(_) => ViewEmbedderCall::Cut,
+            ClipboardEvent::Paste(_) => ViewEmbedderCall::Paste,
+        });
+    }
+
+    fn send_edit_command(&self, command: EditCommand) {
+        self.record(|view| ViewEmbedderCall::EditCommand(view, command));
+    }
 
     fn remove(&self) {
+        self.view.remove();
         if let Some(added_views) = self.added_views.upgrade() {
             added_views
                 .borrow_mut()
-                .retain(|added| added.id() != self.view);
+                .retain(|added| !Rc::ptr_eq(added, &self.view));
         }
     }
 }
@@ -1023,6 +1130,58 @@ mod tests {
             !TestPlatform::new()
                 .with_briefly_show_password(false)
                 .briefly_show_password()
+        );
+    }
+
+    #[test]
+    fn what_the_app_tells_the_view_embedder_is_recorded_in_order() {
+        use std::rc::Rc;
+        use std::sync::Arc;
+
+        use waft_embedder::{
+            ClipboardEvent, KeyData, KeyEventDeviceType, KeyEventType, KeyReply, TextEditingValue,
+            TextInputClientId, ViewMetrics,
+        };
+
+        use super::ViewEmbedderCall;
+        use crate::{MockCompositor, TestViewHost};
+
+        let platform = TestPlatform::new().with_compositor(Arc::new(MockCompositor::new()));
+        let layer = platform
+            .compositor()
+            .expect("a compositor")
+            .make_layer(false);
+        let embedder = platform.view_embedder().expect("a view embedder");
+        let host = Rc::new(TestViewHost::default());
+        let embedded = embedder
+            .add_view(&layer, ViewMetrics::default(), host, None)
+            .expect("the view is added");
+        let key = KeyData {
+            time_stamp: std::time::Duration::ZERO,
+            event_type: KeyEventType::Down,
+            device_type: KeyEventDeviceType::Keyboard,
+            physical: 1,
+            logical: 1,
+            character: None,
+            synthesized: false,
+        };
+        let client = TextInputClientId(7);
+        let value = TextEditingValue::new().text("typed");
+
+        embedder.send_key_data(key.clone(), KeyReply::new(|_handled| {}));
+        embedded.send_text_input_editing_value(client, value.clone());
+        embedded.send_clipboard_event(ClipboardEvent::Paste(Vec::new()));
+        embedded.request_close();
+
+        let view = embedded.view().id();
+        assert_eq!(
+            platform.view_embedder_calls(),
+            [
+                ViewEmbedderCall::Key(key),
+                ViewEmbedderCall::TextInputEditingValue(view, client, value),
+                ViewEmbedderCall::Paste(view),
+                ViewEmbedderCall::CloseRequested(view),
+            ]
         );
     }
 

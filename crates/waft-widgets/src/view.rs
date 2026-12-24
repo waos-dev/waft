@@ -128,12 +128,7 @@ impl View {
     /// Unlike [`View::maybe_of`], this creates no dependency, so it may be asked outside a build,
     /// as when a ticker is created or its state activated.
     pub fn maybe_id_of(app: &App, context: BuildContext) -> Option<ViewId> {
-        if context.lifecycle(app) != ElementLifecycle::Active {
-            return None;
-        }
-        context
-            .get_inherited_widget_of_exact_type::<ViewScope>(app)
-            .map(|scope| scope.view.id())
+        view_containing(app, context).map(|view| view.id())
     }
 
     /// Returns the `PipelineOwner` parent to which a child `View` should attach its
@@ -147,6 +142,28 @@ impl View {
             .depend_on_inherited_widget_of_exact_type::<PipelineOwnerScope>(app)
             .map(|scope| scope.pipeline_owner.handle());
         scoped.unwrap_or_else(|| RendererBinding::instance(app).root_pipeline_owner(app))
+    }
+}
+
+/// The view `context` renders into, found as [`View::maybe_id_of`] finds its id.
+pub(crate) fn view_containing(app: &App, context: BuildContext) -> Option<ViewRef> {
+    if context.lifecycle(app) != ElementLifecycle::Active {
+        return None;
+    }
+    context
+        .get_inherited_widget_of_exact_type::<ViewScope>(app)
+        .map(|scope| Rc::clone(&scope.view))
+}
+
+/// Whether `first` and `second` are one view, or two views in one window, as a view embedded in
+/// another's window is. Each view's host says which window it is in.
+pub(crate) fn in_same_window(first: &ViewRef, second: &ViewRef) -> bool {
+    if first.id() == second.id() {
+        return true;
+    }
+    match (first.window(), second.window()) {
+        (Some(first), Some(second)) => Rc::ptr_eq(&first, &second),
+        _ => false,
     }
 }
 
@@ -199,6 +216,17 @@ impl ViewState {
             .expect("created in init_state")
     }
 
+    /// Whether the primary focus is already in a view of another window: windows of different
+    /// processes report their focus in no order, so this view's loss can arrive after the other's
+    /// gain, which it must not undo.
+    fn focus_moved_to_another_window(self: Handle<Self>, app: &mut App) -> bool {
+        let focus = FocusManager::instance(app).primary_focus(app);
+        focus
+            .and_then(|focus| focus.context(app))
+            .and_then(|context| view_containing(app, context))
+            .is_some_and(|focused| !in_same_window(&focused, &self.widget(app).view))
+    }
+
     /// Requests native focus when the framework focuses a descendant of this view.
     fn scope_focus_change_listener(self: Handle<Self>, app: &mut App) {
         let has_focus = self.scope_node(app).has_focus(app);
@@ -215,9 +243,10 @@ impl ViewState {
 impl WidgetsBindingObserverObject for ViewState {
     fn did_change_view_focus(self: Handle<Self>, app: &mut App, event: ViewFocusEvent) {
         let view_id = self.widget(app).view.id();
-        app.get_mut(self).view_has_focus = match event.state {
+        let this = app.get_mut(self);
+        this.view_has_focus = match event.state {
             ViewFocusState::Focused => event.view_id == view_id,
-            ViewFocusState::Unfocused => false,
+            ViewFocusState::Unfocused => this.view_has_focus && event.view_id != view_id,
         };
         if event.view_id != view_id {
             return;
@@ -240,6 +269,9 @@ impl WidgetsBindingObserverObject for ViewState {
                 next_focus.request_focus(app, None);
             }
             ViewFocusState::Unfocused => {
+                if self.focus_moved_to_another_window(app) {
+                    return;
+                }
                 FocusManager::instance(app)
                     .root_scope(app)
                     .handle()
@@ -1236,11 +1268,14 @@ mod tests {
     use std::time::Duration;
     use waft_foundation::Ref;
 
-    use waft_embedder::{Size, ViewConstraints, ViewId};
+    use waft_embedder::{
+        Size, ViewConstraints, ViewFocusDirection, ViewFocusEvent, ViewFocusState, ViewId,
+        WindowConfig,
+    };
     use waft_foundation::{App, AppCell, Handle};
     use waft_rendering::{BoxConstraints, RenderView};
     use waft_scheduler::{FrameCallback, SchedulerBinding, Ticker};
-    use waft_test::TestPlatform;
+    use waft_test::{TestPlatform, TestView, TestViewHost, TestWindow};
 
     use crate::binding::WidgetsBinding;
     use crate::framework::{
@@ -1249,6 +1284,8 @@ mod tests {
     use crate::test_harness::{binding_pump, binding_pump_view, pump_every_view};
     use crate::testing::{find, test_widgets};
     use crate::widgets::basic::SizedBox;
+    use crate::widgets::focus_manager::{FocusNode, FocusNodeLeaf};
+    use crate::widgets::focus_scope::Focus;
     use crate::widgets::ticker_provider::{
         SingleTickerProviderStateMixin, SingleTickerProviderStateMixinData,
     };
@@ -1409,6 +1446,83 @@ mod tests {
             event(State::Focused, Direction::Undefined);
             assert!(last.has_primary_focus(&cell.borrow()));
         });
+    }
+
+    /// An app showing a focusable widget in each of [`FIRST`] and [`SECOND`], and their nodes.
+    fn app_with_a_focus_node_in_each_view() -> (Rc<AppCell>, [Ref<FocusNode>; 2]) {
+        let (cell, platform) = app_with_two_views();
+        let views = [FIRST, SECOND].map(|id| platform.test_view(id));
+        let nodes = mount_a_focus_node_in_each(&cell, views);
+        (cell, nodes)
+    }
+
+    /// Mounts a focusable widget in each of `views`; answers their nodes.
+    fn mount_a_focus_node_in_each(cell: &AppCell, views: [Rc<TestView>; 2]) -> [Ref<FocusNode>; 2] {
+        let nodes = {
+            let mut app = cell.borrow_mut();
+            [FocusNode::new(&mut app), FocusNode::new(&mut app)]
+        };
+        let views = views.into_iter().zip(&nodes).map(|(view, node)| {
+            let content = Focus::new(SizedBox::square(Some(20.0))).focus_node(node.erase());
+            super::View::new(view, content).into_widget()
+        });
+        mount_root(
+            cell,
+            super::ViewCollection::new(views.collect()).into_widget(),
+        );
+        nodes
+    }
+
+    /// The host reports that `view` gained or lost the focus.
+    fn report_focus(cell: &AppCell, view: ViewId, state: ViewFocusState) {
+        let event = ViewFocusEvent {
+            view_id: view,
+            state,
+            direction: ViewFocusDirection::Forward,
+        };
+        let mut app = cell.borrow_mut();
+        WidgetsBinding::instance(&mut app).handle_view_focus_changed(&mut app, event);
+        drop(app);
+        cell.checkpoint();
+    }
+
+    #[test]
+    fn a_view_losing_the_focus_late_leaves_it_in_the_view_that_gained_it() {
+        let (cell, [_, second]) = app_with_a_focus_node_in_each_view();
+        report_focus(&cell, FIRST, ViewFocusState::Focused);
+        report_focus(&cell, SECOND, ViewFocusState::Focused);
+        report_focus(&cell, FIRST, ViewFocusState::Unfocused);
+        assert!(second.has_primary_focus(&cell.borrow()));
+    }
+
+    #[test]
+    fn a_window_losing_the_focus_parks_it_from_a_view_embedded_in_the_window() {
+        let window = TestWindow::around(
+            TestView::new(800.0, 600.0).with_id(FIRST),
+            WindowConfig::default(),
+        );
+        let host = TestViewHost::in_window(Rc::clone(&window) as _);
+        let embedded = TestView::new(200.0, 100.0)
+            .with_id(SECOND)
+            .with_host(Rc::new(host));
+        let views = [Rc::clone(window.test_view()), Rc::new(embedded)];
+        let platform = views.iter().fold(TestPlatform::new(), |platform, view| {
+            platform.with_view(Rc::clone(view) as _)
+        });
+        let cell = AppCell::with_platform(Rc::new(platform));
+        let [_, in_embedded] = mount_a_focus_node_in_each(&cell, views);
+        report_focus(&cell, SECOND, ViewFocusState::Focused);
+        assert!(in_embedded.has_primary_focus(&cell.borrow()));
+        report_focus(&cell, FIRST, ViewFocusState::Unfocused);
+        assert!(!in_embedded.has_primary_focus(&cell.borrow()));
+    }
+
+    #[test]
+    fn a_view_losing_the_focus_it_has_parks_it() {
+        let (cell, [_, second]) = app_with_a_focus_node_in_each_view();
+        report_focus(&cell, SECOND, ViewFocusState::Focused);
+        report_focus(&cell, SECOND, ViewFocusState::Unfocused);
+        assert!(!second.has_primary_focus(&cell.borrow()));
     }
 
     const FIRST: ViewId = ViewId(1);

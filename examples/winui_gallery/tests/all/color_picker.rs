@@ -9,7 +9,7 @@ use waft_embedder::{Color, Offset, PointerChange, Rect, TextAffinity, TextRange,
 use waft_foundation::{App, Handle, Listener};
 use waft_services::{
     HardwareKeyboard, KeyDownEvent, KeyEvent, KeyUpEvent, LogicalKeyboardKey as Key,
-    PhysicalKeyboardKey as Physical, TextEditingValue, TextInput,
+    PhysicalKeyboardKey as Physical, TextEditingValue,
 };
 use waft_widgets::*;
 use waft_winui::*;
@@ -98,10 +98,7 @@ fn type_text(f: &mut Fixture, text: &str) {
             TextAffinity::Downstream,
         ))
         .composing(TextRange::EMPTY);
-    let mut app = f.cell.borrow_mut();
-    TextInput::instance(&mut app).update_editing_value(&mut app, value);
-    drop(app);
-    f.cell.checkpoint();
+    f.send_editing_value(value);
     f.pump();
 }
 

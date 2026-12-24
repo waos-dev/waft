@@ -24,8 +24,9 @@ use ndk::configuration::{Configuration, UiModeNight};
 use ndk::native_window::NativeWindow;
 use waft_embedder::{
     GestureSettings, RequestId, Scene, ScreenId, Size, SystemBars, SystemBarsBehavior,
-    SystemMouseCursorKind, SystemUiOverlayStyle, TextInputHost, View, ViewConstraints,
-    ViewFocusDirection, ViewFocusState, ViewHost, ViewId, ViewMetrics, ViewPadding, WindowRef,
+    SystemMouseCursorKind, SystemUiOverlayStyle, TextInputClientId, TextInputHost, View,
+    ViewConstraints, ViewFocusDirection, ViewFocusState, ViewHost, ViewId, ViewMetrics,
+    ViewPadding, WindowRef,
 };
 
 use crate::activity::{Activity, AttachedActivity};
@@ -191,17 +192,19 @@ impl AndroidView {
         self.activity.get()
     }
 
-    /// Android made `activity` for the view, with `configuration`: its keyboard types into the
-    /// view from now on, its window's bars are styled ([`Self::set_configuration`]) and hidden if
-    /// the framework hid them, and its task shows what the window has.
+    /// The client whose field takes text in the view, if one does.
+    pub(crate) fn text_input_client(&self) -> Option<TextInputClientId> {
+        self.text_input.as_ref()?.client()
+    }
+
+    /// Android made `activity` for the view, with `configuration`: its window's bars are styled
+    /// ([`Self::set_configuration`]) and hidden if the framework hid them, and its task shows what
+    /// the window has.
     pub(crate) fn attach(&self, activity: &Activity, configuration: Configuration) {
         self.activity.attach(activity);
         self.set_configuration(configuration);
         if self.bars_hidden.get().is_some() {
             self.show_or_hide_the_bars();
-        }
-        if let Some(text_input) = &self.text_input {
-            text_input.types_into(self.id);
         }
         self.task.attach(activity);
     }

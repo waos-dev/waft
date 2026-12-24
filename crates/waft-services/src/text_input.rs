@@ -5,8 +5,8 @@
 //! connection, the client, and [`TextInput`].
 
 use waft_embedder::{
-    FontWeight, Matrix4, Offset, Rect, Size, TextAlign, TextDirection, TextInputHost, ViewId,
-    ViewRef,
+    FontWeight, Matrix4, Offset, Rect, Size, TextAlign, TextDirection, TextInputClientId,
+    TextInputHost, ViewId, ViewRef,
 };
 use waft_foundation::{App, Handle, HandleId, K_IS_WEB, Listener, Task};
 
@@ -514,8 +514,7 @@ impl Eq for AnyTextSelectionDelegate {}
 ///  * [`TextInput::attach`], a method used to establish a [`TextInputConnection`]
 ///    between the system's text input and a [`TextInputClient`].
 pub struct TextInputConnection {
-    #[allow(dead_code)]
-    id: i32,
+    id: TextInputClientId,
     client: AnyTextInputClient,
     cached_size: Option<Size>,
     cached_transform: Option<Matrix4>,
@@ -525,6 +524,11 @@ pub struct TextInputConnection {
 }
 
 impl TextInputConnection {
+    /// The number the host knows this connection by, which each of its messages for it carries.
+    pub fn client_id(self: Handle<Self>, app: &App) -> TextInputClientId {
+        app.get(self).id
+    }
+
     /// Whether this connection is currently interacting with the text input control.
     pub fn attached(self: Handle<Self>, app: &mut App) -> bool {
         let input = TextInput::instance(app);
@@ -725,7 +729,7 @@ impl TextInput {
             id
         };
         let connection = app.create(TextInputConnection {
-            id,
+            id: TextInputClientId(id),
             client,
             cached_size: None,
             cached_transform: None,
@@ -797,10 +801,13 @@ impl TextInput {
         configuration: TextInputConfiguration,
     ) {
         debug_ensure_input_action_works_on_platform(configuration.input_action);
+        let client = app.get(&connection).id;
         app.get_mut(self).current_connection = Some(connection.clone());
         app.get_mut(self).current_configuration = Some(configuration.clone());
         app.get_mut(self).last_connection = Some(connection);
-        self.with_text_input(app, |text_input| text_input.set_client(&configuration));
+        self.with_text_input(app, |text_input| {
+            text_input.set_client(client, &configuration)
+        });
     }
 
     fn show(self: Handle<Self>, app: &App) {
@@ -879,35 +886,72 @@ impl TextInput {
         target_view(app, configuration)
     }
 
-    /// Flutter `TextInputClient.updateEditingState`: the host has a new value.
+    /// The text field connected now, by its view and the number its connection has: what a host's
+    /// message for the field names, which a driver or a test that stands in for the host reads
+    /// here. `None` while no field is connected, and for one in no view, which no host edits.
+    pub fn current_client(self: Handle<Self>, app: &App) -> Option<(ViewId, TextInputClientId)> {
+        let connection = self.current_connection(app)?;
+        let view = app.get(self).current_configuration.as_ref()?.view_id?;
+        Some((ViewId(view as u64), connection.client_id(app)))
+    }
+
+    /// Flutter `TextInputClient.updateEditingState` from the host: the text field of `view`
+    /// connected as `client` takes `value`. A message for any other field is dropped, here and in
+    /// the two calls after this one: one for a connection since replaced, as Flutter's `TextInput`
+    /// drops it, and one a view's host sends for a field in another view.
     ///
     /// Does not echo the value back to the host (Flutter excludes
     /// `_PlatformTextInputControl`).
-    pub fn update_editing_value(self: Handle<Self>, app: &mut App, value: TextEditingValue) {
-        let Some(connection) = app.get(self).current_connection.handle() else {
-            return;
-        };
-        let client = app.get(connection).client;
-        client.update_editing_value(app, value);
+    pub fn handle_editing_value(
+        self: Handle<Self>,
+        app: &mut App,
+        view: ViewId,
+        client: TextInputClientId,
+        value: TextEditingValue,
+    ) {
+        if let Some(field) = self.connected_field(app, view, client) {
+            field.update_editing_value(app, value);
+        }
     }
 
-    /// Flutter `TextInputClient.performAction`.
-    pub fn perform_action(self: Handle<Self>, app: &mut App, action: TextInputAction) {
-        let Some(connection) = app.get(self).current_connection.handle() else {
-            return;
-        };
-        let client = app.get(connection).client;
-        client.perform_action(app, action);
+    /// Flutter `TextInputClient.performAction` from the host, for the text field of `view`
+    /// connected as `client`.
+    pub fn handle_action(
+        self: Handle<Self>,
+        app: &mut App,
+        view: ViewId,
+        client: TextInputClientId,
+        action: TextInputAction,
+    ) {
+        if let Some(field) = self.connected_field(app, view, client) {
+            field.perform_action(app, action);
+        }
     }
 
-    /// Flutter `TextInputClient.onConnectionClosed`.
-    pub fn connection_closed(self: Handle<Self>, app: &mut App) {
-        let Some(connection) = app.get(self).current_connection.handle() else {
-            return;
-        };
-        let client = app.get(connection).client;
-        client.connection_closed(app);
-        let _ = connection;
+    /// Flutter `TextInputClient.onConnectionClosed` from the host, for the text field of `view`
+    /// connected as `client`.
+    pub fn handle_connection_closed(
+        self: Handle<Self>,
+        app: &mut App,
+        view: ViewId,
+        client: TextInputClientId,
+    ) {
+        if let Some(field) = self.connected_field(app, view, client) {
+            field.connection_closed(app);
+        }
+    }
+
+    /// The text field of `view` connected as `client`, if it is the one connected now.
+    fn connected_field(
+        self: Handle<Self>,
+        app: &App,
+        view: ViewId,
+        client: TextInputClientId,
+    ) -> Option<AnyTextInputClient> {
+        if self.current_client(app) != Some((view, client)) {
+            return None;
+        }
+        Some(app.get(self.current_connection(app)?).client)
     }
 }
 
@@ -967,11 +1011,9 @@ fn debug_ensure_input_action_works_on_platform(input_action: TextInputAction) {
 
 #[cfg(test)]
 mod tests {
-    use waft_embedder::TextAffinity;
     use waft_foundation::AppCell;
 
     use super::*;
-    use crate::text_editing::TextSelection;
 
     #[derive(Default)]
     struct RecordingClient {
@@ -998,25 +1040,68 @@ mod tests {
         }
     }
 
+    const VIEW: ViewId = ViewId(1);
+    const OTHER_VIEW: ViewId = ViewId(2);
+
+    /// A field of `view` that takes the connection, with the number the connection has.
+    fn attach_in(app: &mut App, view: ViewId) -> (Ref<RecordingClient>, TextInputClientId) {
+        let field = app.create(RecordingClient::default());
+        let configuration = TextInputConfiguration::builder()
+            .view_id(view.0 as i32)
+            .build();
+        let connection = TextInput::attach(app, field.as_text_input_client(), configuration);
+        let client = connection.client_id(app);
+        (field, client)
+    }
+
+    /// The host has the field of `view` connected as `client` take a value, an action and its
+    /// closing.
+    fn send_from_host(app: &mut App, view: ViewId, client: TextInputClientId) {
+        let input = TextInput::instance(app);
+        input.handle_editing_value(app, view, client, TextEditingValue::new().text("typed"));
+        input.handle_action(app, view, client, TextInputAction::Send);
+        input.handle_connection_closed(app, view, client);
+    }
+
+    fn assert_heard_everything(field: &RecordingClient) {
+        assert_eq!(field.value.text, "typed");
+        assert_eq!(field.actions, [TextInputAction::Send]);
+        assert!(field.closed);
+    }
+
+    fn assert_heard_nothing(field: &RecordingClient) {
+        assert_eq!(field.value, TextEditingValue::default());
+        assert!(field.actions.is_empty());
+        assert!(!field.closed);
+    }
+
     #[test]
-    fn attach_then_host_value_reaches_the_client() {
+    fn what_the_host_sends_reaches_the_connected_field() {
         let cell = AppCell::new();
         let mut app = cell.borrow_mut();
-        let client = app.create(RecordingClient::default());
-        let connection = TextInput::attach(
-            &mut app,
-            client.as_text_input_client(),
-            TextInputConfiguration::default(),
-        );
-        assert!(connection.attached(&mut app));
+        let (field, client) = attach_in(&mut app, VIEW);
+        send_from_host(&mut app, VIEW, client);
+        assert_heard_everything(app.get(&field));
+    }
 
-        TextInput::instance(&mut app).update_editing_value(
-            &mut app,
-            TextEditingValue::new()
-                .text("hi")
-                .selection(TextSelection::collapsed(2, TextAffinity::Downstream)),
-        );
-        assert_eq!(client.current_text_editing_value(&app).unwrap().text, "hi");
+    #[test]
+    fn what_the_host_sends_for_a_replaced_connection_reaches_no_field() {
+        let cell = AppCell::new();
+        let mut app = cell.borrow_mut();
+        let (replaced, replaced_client) = attach_in(&mut app, VIEW);
+        let (connected, _) = attach_in(&mut app, VIEW);
+        send_from_host(&mut app, VIEW, replaced_client);
+        assert_heard_nothing(app.get(&replaced));
+        assert_heard_nothing(app.get(&connected));
+    }
+
+    #[test]
+    fn what_one_views_host_sends_does_not_reach_a_field_in_another_view() {
+        let cell = AppCell::new();
+        let mut app = cell.borrow_mut();
+        let (field, client) = attach_in(&mut app, VIEW);
+        send_from_host(&mut app, OTHER_VIEW, client);
+        assert_heard_nothing(app.get(&field));
     }
 
     #[test]
@@ -1032,36 +1117,6 @@ mod tests {
         connection.close(&mut app);
         assert!(!connection.attached(&mut app));
         app.drain_microtasks();
-    }
-
-    #[test]
-    fn connection_closed_from_the_host_notifies_the_client() {
-        let cell = AppCell::new();
-        let mut app = cell.borrow_mut();
-        let client = app.create(RecordingClient::default());
-        TextInput::attach(
-            &mut app,
-            client.as_text_input_client(),
-            TextInputConfiguration::default(),
-        );
-        TextInput::instance(&mut app).connection_closed(&mut app);
-        assert!(app.get(&client).closed);
-    }
-
-    #[test]
-    fn perform_action_reaches_the_client() {
-        let cell = AppCell::new();
-        let mut app = cell.borrow_mut();
-        let client = app.create(RecordingClient::default());
-        TextInput::attach(
-            &mut app,
-            client.as_text_input_client(),
-            TextInputConfiguration::builder()
-                .input_action(TextInputAction::Done)
-                .build(),
-        );
-        TextInput::instance(&mut app).perform_action(&mut app, TextInputAction::Done);
-        assert_eq!(app.get(&client).actions, [TextInputAction::Done]);
     }
 
     #[test]

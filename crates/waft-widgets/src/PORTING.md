@@ -13,7 +13,6 @@ Ported against: ed2132410ee94b5a590cb7f67cee7a6ea9101a60
 - widgets/scroll_notification_observer.rs → scroll_notification_observer.dart
 - widgets/autofill.rs → autofill.dart
 - widgets/spell_check.rs → spell_check.dart
-- view.rs → view.dart
 - widgets/notification_listener.rs → notification_listener.dart
 - widgets/orientation_builder.rs → orientation_builder.dart
 - widgets/safe_area.rs → safe_area.dart
@@ -174,6 +173,16 @@ Ported against: ed2132410ee94b5a590cb7f67cee7a6ea9101a60
 - Change: `WidgetsBinding::handle_commit_back_gesture` takes the view the gesture was in and answers whether the application handled it; when no observer handles the gesture it goes back through `handle_pop_route` for that view and returns its answer, where Dart's `handlePopRoute` calls `SystemNavigator.pop` itself.
   Reason: platform — Back is reported per view, and the host does the platform's own Back when the app answers `false` (the `did_pop_route` entry).
   Affect: a committed gesture nothing handled goes back in its own view, and the host closes or backgrounds the activity when nothing went back.
+
+## view.rs → view.dart
+
+- Change: a `View` whose platform view loses the focus leaves the primary focus alone where it is already in a view of another window, where Flutter's parks it on the root scope whichever view it is in.
+  Reason: platform — an app's windows may be shown by several processes (`ViewHost::window`), whose focus changes come in no order between them.
+  Affect: switching between two such windows keeps the focus in the one switched to, when the other's loss arrives last.
+
+- Change: the host's edit commands and clipboard events, which name a view, reach the primary focus only where it is in that view's window, where Flutter's name no view.
+  Reason: platform — a command from one window's menu can come once the focus is in another's.
+  Affect: a late Cut does not cut in the window switched to, and a menu that names a window's own view reaches a field in a view embedded in the window.
 
 ## multi_view_app.rs → `MultiViewApp` of Flutter web's embedding guide
 

@@ -14,7 +14,7 @@ use waft_gestures::GestureBinding;
 use waft_rendering::RenderParagraph;
 use waft_services::{
     HardwareKeyboard, KeyDownEvent, KeyEvent, KeyUpEvent, LogicalKeyboardKey as Key,
-    PhysicalKeyboardKey as Physical, TextEditingValue, TextInput,
+    PhysicalKeyboardKey as Physical, TextEditingValue,
 };
 use waft_widgets::*;
 use waft_winui::*;
@@ -194,10 +194,7 @@ fn type_in_text_box(f: &mut Fixture, character: &str, text: &str) {
             TextAffinity::Downstream,
         ))
         .composing(TextRange::EMPTY);
-    let mut app = f.cell.borrow_mut();
-    TextInput::instance(&mut app).update_editing_value(&mut app, value);
-    drop(app);
-    f.cell.checkpoint();
+    f.send_editing_value(value);
     send_key(
         f,
         KeyEvent::Up(KeyUpEvent::new(Physical::DIGIT1, logical, f.at)),

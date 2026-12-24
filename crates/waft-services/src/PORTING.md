@@ -55,9 +55,9 @@ Only the app life cycle and the application exit of `ServicesBinding`, the hardw
   Reason: platform — there are no method channels; the host trait is the channel.
   Affect: on a host that does not implement those methods, `TextInputConnection::show` and the rest do nothing and no IME appears.
 
-- Change: the host delivers `updateEditingValue` / `performAction` / `connectionClosed` by calling `EmbedderClient`, and `Shell` forwards them to the `TextInput` singleton without a client id.
-  Reason: platform — the host trait is the channel, and one connection is attached at a time.
-  Affect: an inbound edit always lands on the currently attached client; a message meant for a connection that has just been replaced cannot be told apart and is applied to the new one.
+- Change: the host delivers `updateEditingValue` / `performAction` / `connectionClosed` by calling `EmbedderClient` with the field's view and its client id, and `TextInput` drops one whose view is not the field's as well as one whose client is not the current connection's, where Flutter's checks the client alone.
+  Reason: platform — the host trait is the channel, and an app may host views of its own, each with a text input of its own, whose client ids are small numbers one could guess of another.
+  Affect: what one view's host sends never lands on a field in another view.
 
 - Change: `performPrivateCommand` carries only the action string, and `insertContent`, `currentAutofillScope`, `didChangeInputControl` and `onFocusReceived` are absent from `TextInputClient`.
   Reason: platform — those payloads were method-channel maps, and no host sends them.
