@@ -7,7 +7,7 @@ use waft_foundation::{App, AppCell};
 use waft_painting::PaintingBinding;
 use waft_rendering::RenderEditable;
 use waft_scheduler::SchedulerBinding;
-use waft_services::{TextEditingValue, TextInput};
+use waft_services::TextEditingValue;
 use waft_test::{IMPLICIT_VIEW_ID, TestPlatform, TestView};
 use waft_widgets::*;
 use waft_winui::{AccentPalette, TextBox};
@@ -80,9 +80,7 @@ impl Fixture {
         let value = TextEditingValue::new()
             .text(text)
             .selection(TextSelection::collapsed(caret, TextAffinity::Downstream));
-        let mut app = self.cell.borrow_mut();
-        TextInput::instance(&mut app).update_editing_value(&mut app, value);
-        drop(app);
+        testing::send_editing_value(&mut self.cell.borrow_mut(), value);
         self.cell.checkpoint();
         self.pump();
     }

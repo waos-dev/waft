@@ -42,21 +42,18 @@ import java.util.Objects;
  * key its framework left. A key the keyboard takes, it edits through the connection instead, and
  * neither the native code nor this view sees it.
  *
- * <p>The app's native code is one for the process, whichever activities it has, and each
- * activity's window is one of its views: the native code gives this the number of its view
- * ({@link #attach}) before it starts a field, and everything it is told carries it, as the Java
- * side of Flutter's embedding carries its shell's id into each native call ({@code
- * FlutterJNI.nativeShellHolderId}). The native methods are registered by the app's native code
- * before it attaches a view. waft-cli compiles this class into every Android app.
+ * <p>The app's native code is one for the process, whichever activities it has: it gives each
+ * field it starts the number the framework gave the field's connection ({@link #start}), and
+ * everything this tells it of the field carries that number, as Flutter's {@code TextInputPlugin}
+ * sends its input target's client id with each message, so that the framework drops what was meant
+ * for a field it has since replaced. The number is the {@link Field}'s, and a field of another
+ * connection starts only once the last one's edits are told and its text is gone ({@link
+ * #endField}), so that no field's text is ever told as another's. The native methods are registered by the app's native code
+ * before it starts a field. waft-cli compiles this class into every Android app.
  */
 final class WaftTextInput extends View {
-    /** No view: the native code has not attached this yet. */
-    private static final long NO_VIEW = -1;
-
     private final InputMethodManager inputMethods;
     private final Handler mainThread = new Handler(Looper.getMainLooper());
-    /** The number the native code gave the view this types into; the main thread's alone. */
-    private long view = NO_VIEW;
     /** The field's text, its selection and its composing region; the main thread's alone. */
     private final SpannableStringBuilder editable = new SpannableStringBuilder();
     /** Sets the editable's composing region, which only a connection can. */
@@ -70,6 +67,8 @@ final class WaftTextInput extends View {
     private State editStart;
     /** The state both sides last agreed on: the last the native code set or was told. */
     private State known = State.NONE;
+    /** What the keyboard edits the field through; null before it connects. */
+    private Connection connection;
     /** The keyboard's request to hear the text as it changes, while it monitors it. */
     private ExtractedTextRequest extractMonitor;
 
@@ -89,19 +88,12 @@ final class WaftTextInput extends View {
     }
 
     /**
-     * What the keyboard does here is told as done to the view numbered {@code view} from now on.
-     * Called by the app's native code, from its thread, before it starts a field.
+     * Has the field of connection {@code client}, configured so, take text, and shows the keyboard
+     * for it; again for the field that takes text, it shows the keyboard again. Called by the app's
+     * native code, from its thread.
      */
-    void attach(long view) {
-        mainThread.post(() -> this.view = view);
-    }
-
-    /**
-     * Has a field configured so take text, and shows the keyboard for it; again for the field that
-     * takes text, it shows the keyboard again. Called by the app's native code, from its thread.
-     */
-    void start(int inputType, int imeOptions, String actionLabel) {
-        Field started = new Field(inputType, imeOptions, actionLabel);
+    void start(int client, int inputType, int imeOptions, String actionLabel) {
+        Field started = new Field(client, inputType, imeOptions, actionLabel);
         mainThread.post(() -> startField(started));
     }
 
@@ -119,9 +111,13 @@ final class WaftTextInput extends View {
 
     private void startField(Field started) {
         boolean newField = !started.equals(field);
+        if (field == null || field.client != started.client) {
+            endField();
+        }
         field = started;
         requestFocus();
-        // The keyboard reads the field's configuration only as it connects.
+        // The keyboard connects anew for each connection's field, and reads a field's
+        // configuration only as it connects.
         if (newField) {
             inputMethods.restartInput(this);
         }
@@ -130,6 +126,23 @@ final class WaftTextInput extends View {
         } else {
             inputMethods.showSoftInput(this, 0);
         }
+    }
+
+    /**
+     * Ends the last field's editing, as Flutter's plugin gives each client an editable of its own:
+     * what its keyboard was in the middle of ends and is told as that field's, and its text goes.
+     */
+    private void endField() {
+        if (connection != null) {
+            connection.closeConnection();
+            connection = null;
+        }
+        extractMonitor = null;
+        editDepth = 0;
+        editable.clear();
+        Selection.removeSelection(editable);
+        BaseInputConnection.removeComposingSpans(editable);
+        known = State.NONE;
     }
 
     private void stopField() {
@@ -200,7 +213,7 @@ final class WaftTextInput extends View {
         if (field != null && !now.equals(known)) {
             known = now;
             onEditingState(
-                    view,
+                    field.client,
                     now.text,
                     now.selectionStart,
                     now.selectionEnd,
@@ -246,7 +259,8 @@ final class WaftTextInput extends View {
         info.initialSelStart = Selection.getSelectionStart(editable);
         info.initialSelEnd = Selection.getSelectionEnd(editable);
         info.setInitialSurroundingText(editable);
-        return new Connection();
+        connection = new Connection();
+        return connection;
     }
 
     @Override
@@ -278,11 +292,10 @@ final class WaftTextInput extends View {
             case KeyEvent.KEYCODE_ENTER:
             case KeyEvent.KEYCODE_NUMPAD_ENTER:
                 int action = configuredAction();
+                onEditorAction(field.client, action);
                 if (!insertsNewline()) {
-                    onEditorAction(view, action);
                     return true;
                 }
-                onEditorAction(view, action);
                 return insert(event.getUnicodeChar());
             default:
                 return insert(event.getUnicodeChar());
@@ -388,11 +401,11 @@ final class WaftTextInput extends View {
     }
 
     /**
-     * Hands the app's native code the value the keyboard changed, of the field of the view numbered
-     * {@code view}; registered by it.
+     * Hands the app's native code the value the keyboard changed, of the field of connection
+     * {@code client}; registered by it.
      */
     private native void onEditingState(
-            long view,
+            int client,
             String text,
             int selectionStart,
             int selectionEnd,
@@ -400,18 +413,20 @@ final class WaftTextInput extends View {
             int composingEnd);
 
     /**
-     * Hands the app's native code an action key the user pressed in the field of the view numbered
-     * {@code view}; registered by it.
+     * Hands the app's native code an action key the user pressed in the field of connection
+     * {@code client}; registered by it.
      */
-    private native void onEditorAction(long view, int action);
+    private native void onEditorAction(int client, int action);
 
     /**
      * The connection a keyboard edits the field through: the platform's own over the editable, its
-     * batches of edits being this view's, so the field's value is told once a batch ends.
+     * batches of edits being this view's, so the field's value is told once a batch ends. A closed
+     * one edits nothing: a keyboard may still hold it, and the editable is the next one's by then.
      */
     private final class Connection extends BaseInputConnection {
         /** The batches this connection began and has not ended. */
         private int batches;
+        private boolean closed;
 
         Connection() {
             super(WaftTextInput.this, true);
@@ -419,11 +434,14 @@ final class WaftTextInput extends View {
 
         @Override
         public Editable getEditable() {
-            return editable;
+            return closed ? null : editable;
         }
 
         @Override
         public boolean beginBatchEdit() {
+            if (closed) {
+                return false;
+            }
             batches++;
             beginEdit();
             return true;
@@ -445,6 +463,7 @@ final class WaftTextInput extends View {
             while (batches > 0) {
                 endBatchEdit();
             }
+            closed = true;
         }
 
         @Override
@@ -462,8 +481,8 @@ final class WaftTextInput extends View {
          */
         @Override
         public boolean commitText(CharSequence text, int newCursorPosition) {
-            if (field != null && !insertsNewline() && "\n".contentEquals(text)) {
-                onEditorAction(view, configuredAction());
+            if (takesText() && !insertsNewline() && "\n".contentEquals(text)) {
+                onEditorAction(field.client, configuredAction());
                 return true;
             }
             return super.commitText(text, newCursorPosition);
@@ -483,7 +502,7 @@ final class WaftTextInput extends View {
 
         @Override
         public boolean deleteSurroundingText(int beforeLength, int afterLength) {
-            if (Selection.getSelectionStart(editable) < 0) {
+            if (!takesText() || Selection.getSelectionStart(editable) < 0) {
                 return true;
             }
             return super.deleteSurroundingText(beforeLength, afterLength);
@@ -491,26 +510,39 @@ final class WaftTextInput extends View {
 
         @Override
         public boolean performEditorAction(int action) {
-            if (field != null) {
-                onEditorAction(view, action);
+            if (takesText()) {
+                onEditorAction(field.client, action);
             }
             return true;
         }
 
         @Override
         public ExtractedText getExtractedText(ExtractedTextRequest request, int flags) {
+            if (closed) {
+                return null;
+            }
             extractMonitor = (flags & GET_EXTRACTED_TEXT_MONITOR) != 0 ? request : null;
             return extracted();
         }
+
+        /** Whether a field takes text through this connection. */
+        private boolean takesText() {
+            return !closed && field != null;
+        }
     }
 
-    /** What the keyboard is told of a field: its {@link EditorInfo}'s part the app decides. */
+    /**
+     * A field that takes text: the number of its connection, which everything told of it carries,
+     * and what the keyboard is told of it, its {@link EditorInfo}'s part the app decides.
+     */
     private static final class Field {
+        final int client;
         final int inputType;
         final int imeOptions;
         final String actionLabel;
 
-        Field(int inputType, int imeOptions, String actionLabel) {
+        Field(int client, int inputType, int imeOptions, String actionLabel) {
+            this.client = client;
             this.inputType = inputType;
             this.imeOptions = imeOptions;
             this.actionLabel = actionLabel;
@@ -522,14 +554,15 @@ final class WaftTextInput extends View {
                 return false;
             }
             Field field = (Field) other;
-            return inputType == field.inputType
+            return client == field.client
+                    && inputType == field.inputType
                     && imeOptions == field.imeOptions
                     && Objects.equals(actionLabel, field.actionLabel);
         }
 
         @Override
         public int hashCode() {
-            return Objects.hash(inputType, imeOptions, actionLabel);
+            return Objects.hash(client, inputType, imeOptions, actionLabel);
         }
     }
 

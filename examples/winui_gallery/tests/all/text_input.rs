@@ -5,7 +5,7 @@ use crate::common::Fixture;
 use waft_embedder::{Offset, PointerChange, TextAffinity, TextRange, TextSelection};
 use waft_services::{
     HardwareKeyboard, KeyDownEvent, KeyEvent, KeyUpEvent, LogicalKeyboardKey as Key,
-    PhysicalKeyboardKey as Physical, TextEditingValue, TextInput,
+    PhysicalKeyboardKey as Physical, TextEditingValue,
 };
 use waft_widgets::*;
 use waft_winui::*;
@@ -58,7 +58,7 @@ fn click(f: &mut Fixture, point: Offset) {
     f.pump();
 }
 
-/// Delivers the host's text/selection/composition value through TextInput.
+/// Delivers the host's text/selection/composition value, as an input method sends it.
 fn input(f: &mut Fixture, text: &str, composing: TextRange) {
     let value = TextEditingValue::new()
         .text(text)
@@ -67,10 +67,7 @@ fn input(f: &mut Fixture, text: &str, composing: TextRange) {
             TextAffinity::Downstream,
         ))
         .composing(composing);
-    let mut app = f.cell.borrow_mut();
-    TextInput::instance(&mut app).update_editing_value(&mut app, value);
-    drop(app);
-    f.cell.checkpoint();
+    f.send_editing_value(value);
     f.pump();
 }
 
@@ -444,10 +441,7 @@ fn a_box_that_does_not_wrap_scrolls_its_lines_to_the_caret() {
             text[..long_line_end].encode_utf16().count() as i32,
             TextAffinity::Downstream,
         ));
-    let mut app = f.cell.borrow_mut();
-    TextInput::instance(&mut app).update_editing_value(&mut app, value);
-    drop(app);
-    f.cell.checkpoint();
+    f.send_editing_value(value);
     for _ in 0..10 {
         f.frame_after(std::time::Duration::from_millis(20));
     }

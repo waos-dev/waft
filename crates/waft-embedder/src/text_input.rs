@@ -21,6 +21,7 @@ use crate::{
 ///  * [`SmartQuotesType`]
 ///  * <https://developer.apple.com/documentation/uikit/uitextinputtraits>
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum SmartDashesType {
     /// Smart dashes is disabled.
     ///
@@ -44,6 +45,7 @@ pub enum SmartDashesType {
 ///  * `EditableText.smartQuotesType`
 ///  * <https://developer.apple.com/documentation/uikit/uitextinputtraits>
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum SmartQuotesType {
     /// Smart quotes is disabled.
     ///
@@ -66,6 +68,7 @@ pub enum SmartQuotesType {
 /// for additional flags for some input types. For example, numeric input
 /// can specify whether it supports decimal numbers and/or signed numbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TextInputType {
     /// Enum value index, corresponds to one of the [`VALUES`](Self::VALUES).
     pub index: i32,
@@ -308,6 +311,7 @@ impl fmt::Display for TextInputType {
 // This class has been cloned to `flutter_driver/lib/src/common/action.dart` as `TextInputAction`,
 // and must be kept in sync.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum TextInputAction {
     /// Logical meaning: There is no relevant input action for the current input
     /// source, e.g., `TextField`.
@@ -465,6 +469,7 @@ pub enum TextInputAction {
 /// Only supports text keyboards, other keyboard types will ignore this
 /// configuration. Capitalization is locale-aware.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum TextCapitalization {
     /// Defaults to an uppercase keyboard for the first letter of each word.
     ///
@@ -495,6 +500,7 @@ pub enum TextCapitalization {
 /// Lives here with [`TextInputConfiguration`] because [`crate::View`] names that
 /// type. Flutter's file is `services/autofill.dart`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct AutofillConfiguration {
     /// Whether autofill should be enabled for the `AutofillClient`.
     ///
@@ -568,6 +574,17 @@ impl fmt::Display for AutofillConfiguration {
     }
 }
 
+/// The number the framework gives a text field's connection to the host's text input, Flutter's
+/// `clientId` on the `flutter/textinput` channel:
+/// [`TextInputHost::set_client`](crate::TextInputHost::set_client) hands it to the host, and each
+/// edit, action and closing the host reports carries it back, so that the framework drops one
+/// meant for a connection a newer one has replaced, as Flutter's `TextInput` drops a message whose
+/// client is not its current connection's. The host keeps it with the field it edits for the
+/// client, not apart from it, so that what was typed into one field never carries the next one's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct TextInputClientId(pub i32);
+
 /// Controls the visual appearance of the text input control.
 ///
 /// Many [`TextInputAction`]s are common between Android and iOS. However, if an
@@ -585,6 +602,7 @@ impl fmt::Display for AutofillConfiguration {
 ///  * `TextInput.attach`
 ///  * [`TextInputAction`]
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TextInputConfiguration {
     /// The ID of the view that the text input belongs to.
     pub view_id: Option<i32>,
@@ -1026,6 +1044,7 @@ impl RawFloatingCursorPoint {
 
 /// The current text, selection, and composing state for editing a run of text.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TextEditingValue {
     /// The current text being edited.
     pub text: String,
@@ -1248,6 +1267,7 @@ fn text_range_is_valid(range: TextRange, text: &str) -> bool {
 /// This is used to report the current text selection rect and position data
 /// to the engine for Scribble support on iPadOS 14.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SelectionRect {
     /// The position of this selection rect within the text String.
     pub position: i32,

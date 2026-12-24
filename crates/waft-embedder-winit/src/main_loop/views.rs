@@ -9,6 +9,10 @@
 //! its metrics name and are held while it is out of sight (`frame_scheduler.rs`), and the
 //! framework hears of it at once. A view is in sight until its holder says otherwise.
 //!
+//! A view the app shows in a window it keeps is as much in front, or in sight, as that window, so
+//! what the app says of its focus and its sight counts toward the application's lifecycle state
+//! (`lifecycle.rs`), as the system's word of this process's own windows does.
+//!
 //! A window's code is a holder: it turns its window's opening, resizing, moving to another screen
 //! and closing into these calls, and its being minimized or occluded into its view's being out of
 //! sight (`main_loop/windows.rs`). The app is another, for the views it adds on layers of its own,
@@ -16,7 +20,7 @@
 
 use std::rc::Rc;
 
-use waft_embedder::{EmbedderClient, View, ViewId, ViewMetrics};
+use waft_embedder::{EmbedderClient, View, ViewFocusEvent, ViewFocusState, ViewId, ViewMetrics};
 use winit::event_loop::ActiveEventLoop;
 
 use crate::app_requests::EmbedderRequest;
@@ -28,8 +32,10 @@ use super::frames::monitor_of_screen;
 
 impl<C: EmbedderClient> MainLoop<C> {
     /// Serves what the app asks of the views it embeds: what a window's code does for its own
-    /// view, for one the app holds, the registry refusing a view the app does not; and the input
-    /// the app reports, as the host's own.
+    /// view, for one the app holds, the registry refusing a view the app does not; what the
+    /// window the view's host keeps does, as a window's own changes and close requests are
+    /// reported; and the input the app reports, as the host's own. A view's handle sends each of
+    /// its requests before the one that removes the view, so each reaches a view still added.
     pub(super) fn on_embedder_request(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
@@ -37,18 +43,74 @@ impl<C: EmbedderClient> MainLoop<C> {
     ) {
         match request {
             EmbedderRequest::AddView(view, layer, metrics) => {
-                self.add_view(event_loop, view, layer, metrics)
+                let id = view.id();
+                self.add_view(event_loop, view, layer, metrics);
+                self.on_added_view_in_sight(id, true);
             }
             EmbedderRequest::SetViewMetrics(view, metrics) => {
                 self.set_view_metrics(event_loop, view, metrics);
             }
             EmbedderRequest::SetViewInSight(view, in_sight) => {
-                self.set_view_in_sight(view, in_sight)
+                self.set_view_in_sight(view, in_sight);
+                self.on_added_view_in_sight(view, in_sight);
             }
             EmbedderRequest::RemoveView(view) => self.remove_view(view),
+            EmbedderRequest::WindowChanged(view) => self.client.window_changed(view),
+            EmbedderRequest::RequestClose(view) => self.client.view_close_requested(view),
             EmbedderRequest::SendPointerReports(reports) => self.send_pointer_reports(reports),
-            EmbedderRequest::SendViewFocusEvent(event) => self.client.view_focus_changed(event),
+            EmbedderRequest::SendViewFocusEvent(event) => self.on_embedded_view_focus(event),
+            EmbedderRequest::SendKeyData(data, reply) => reply.answer(self.client.key_data(data)),
+            EmbedderRequest::SendTextInputEditingValue(view, client, value) => {
+                self.client.text_input_editing_value(view, client, value)
+            }
+            EmbedderRequest::SendTextInputAction(view, client, action) => {
+                self.client.text_input_action(view, client, action)
+            }
+            EmbedderRequest::SendTextInputClosed(view, client) => {
+                self.client.text_input_closed(view, client)
+            }
+            EmbedderRequest::SendClipboardEvent(view, event) => {
+                self.client.clipboard_event(view, event)
+            }
+            EmbedderRequest::SendEditCommand(view, command) => {
+                self.client.edit_command(view, command)
+            }
         }
+    }
+
+    /// The app says a view gained or lost the focus: the framework hears of it, and then of the
+    /// lifecycle state it puts the application in, so that an application brought to the front by
+    /// its view's focus keeps the focus there rather than restore the one it had.
+    fn on_embedded_view_focus(&mut self, event: ViewFocusEvent) {
+        self.client.view_focus_changed(event);
+        let view = event.view_id;
+        let changed = match event.state {
+            ViewFocusState::Focused if self.is_in_window_the_app_keeps(view) => {
+                self.lifecycle.view_focused(view)
+            }
+            ViewFocusState::Focused => None,
+            ViewFocusState::Unfocused => self.lifecycle.view_unfocused(view),
+        };
+        self.report_lifecycle_change(changed);
+    }
+
+    /// The app says the view `id` it added is in sight or not, which it is as it is added: the
+    /// framework hears of the lifecycle state it puts the application in.
+    fn on_added_view_in_sight(&mut self, id: ViewId, in_sight: bool) {
+        let changed = if in_sight && self.is_in_window_the_app_keeps(id) {
+            self.lifecycle.view_shown(id)
+        } else {
+            self.lifecycle.view_hidden(id)
+        };
+        self.report_lifecycle_change(changed);
+    }
+
+    /// Whether the view `id` is in a window the app keeps itself (`ViewHost::window`). Not a view
+    /// in one of this process's windows, whose focus and sight the system reports, nor one in no
+    /// window, which is somewhere in another's.
+    fn is_in_window_the_app_keeps(&self, id: ViewId) -> bool {
+        let window = self.views().get(id).and_then(|view| view.window());
+        window.is_some_and(|window| !self.windows().has(&window))
     }
 
     /// Flutter's `AddView`: `view`, which its holder made, draws into `layer` at `metrics` from now
@@ -94,6 +156,8 @@ impl<C: EmbedderClient> MainLoop<C> {
         }
         self.frame_scheduler.remove_view(id);
         self.client.view_removed(id);
+        let changed = self.lifecycle.view_removed(id);
+        self.report_lifecycle_change(changed);
     }
 
     /// The view `id` is in sight or not, as its holder says: its frames are held while it is not,

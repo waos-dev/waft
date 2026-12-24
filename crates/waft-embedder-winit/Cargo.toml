@@ -168,6 +168,18 @@ name = "an_added_view_tells_its_host_the_size_of_its_frames"
 harness = false
 
 [[test]]
+name = "an_added_view_takes_the_keys_and_text_input_the_app_forwards"
+harness = false
+
+[[test]]
+name = "an_added_view_is_in_the_window_its_host_keeps"
+harness = false
+
+[[test]]
+name = "an_added_view_with_the_focus_has_the_app_resumed"
+harness = false
+
+[[test]]
 name = "a_window_stays_open_until_the_app_closes_it"
 harness = false
 

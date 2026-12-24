@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use waft_embedder::{
     RequestId, View, ViewConstraints, ViewHost, ViewId, ViewMetrics, ViewPadding, WindowConfig,
-    WindowLevel,
+    WindowLevel, WindowRef,
 };
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event_loop::ActiveEventLoop;
@@ -146,6 +146,16 @@ impl Windows {
 
     pub(crate) fn view_id_of(&self, window: WindowId) -> Option<ViewId> {
         self.view_of_window.borrow().get(&window).copied()
+    }
+
+    /// Whether `window` is one of these, rather than one the app keeps itself around a view it
+    /// added.
+    pub(crate) fn has(&self, window: &WindowRef) -> bool {
+        let entries = self.entries.borrow();
+        entries.values().any(|entry| {
+            let handle: WindowRef = entry.handle.clone();
+            Rc::ptr_eq(&handle, window)
+        })
     }
 
     /// Every open window, in the order their views came.

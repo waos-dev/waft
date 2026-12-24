@@ -63,8 +63,8 @@ Host implementation. Flutter analogue: the engine's Android embedder under
   Affect: an app built by waft-cli opens the keyboard for a focused field and is typed into; under the bare `NativeActivity` no keyboard opens and a field stays empty.
 
 - Change: the keyboard connects again where the field's configuration changed or the framework replaced its text or composing region, as for an `EditText` whose text is set; Flutter's plugin connects it again at each new client and where the framework changed the composing text.
-  Reason: platform — `start` is the attach, the show and the configuration update at once, so a new client is told by what changed.
-  Affect: moving from one field to another with the same configuration and the same text keeps the keyboard's state, such as its shift.
+  Reason: platform — `start` is the attach, the show and the configuration update at once, so a configuration update is told by what changed.
+  Affect: a field whose configuration changes while the keyboard is up has the keyboard connect again.
 
 ## chrome.rs / view.rs → the Android embedder's `PlatformPlugin`
 

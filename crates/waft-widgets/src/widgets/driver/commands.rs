@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use waft_embedder::{
     Offset, ServiceExtensionError, ServiceExtensionParams, ServiceExtensionResult, TextAffinity,
-    TextEditingValue, TextInputAction, TextSelection, ViewId,
+    TextEditingValue, TextInputAction, TextInputClientId, TextSelection, ViewId,
 };
 use waft_foundation::{App, AsyncApp, Task};
 use waft_rendering::{RendererBinding, screenshot_picture};
@@ -82,7 +82,8 @@ pub(super) async fn enter_text(
         let value = TextEditingValue::new()
             .text(text.clone())
             .selection(TextSelection::collapsed(caret, TextAffinity::Downstream));
-        focused_input(app)?.update_editing_value(app, value);
+        let (view, client) = connected_field(app)?;
+        TextInput::instance(app).handle_editing_value(app, view, client, value);
         Ok::<_, ServiceExtensionError>(())
     })?;
     let settled = controller::settle(cx).await;
@@ -100,7 +101,8 @@ pub(super) async fn send_text_input_action(
     let action = text_input_action(&name)?;
     synchronize(cx, params).await?;
     cx.update(|app| {
-        focused_input(app)?.perform_action(app, action);
+        let (view, client) = connected_field(app)?;
+        TextInput::instance(app).handle_action(app, view, client, action);
         Ok::<_, ServiceExtensionError>(())
     })?;
     let settled = controller::settle(cx).await;
@@ -322,17 +324,13 @@ fn names_a_widget(params: &ServiceExtensionParams) -> bool {
     params.get("selector").is_some() || params.get("id").is_some()
 }
 
-/// The text input the focused field listens on, or why there is none.
-fn focused_input(
-    app: &mut App,
-) -> Result<waft_foundation::Handle<TextInput>, ServiceExtensionError> {
-    let input = TextInput::instance(app);
-    match input.current_connection(app) {
-        Some(_) => Ok(input),
-        None => Err(ServiceExtensionError::Failed(
+/// The focused field, by its view and its connection's number, or why there is none.
+fn connected_field(app: &mut App) -> Result<(ViewId, TextInputClientId), ServiceExtensionError> {
+    TextInput::instance(app).current_client(app).ok_or_else(|| {
+        ServiceExtensionError::Failed(
             "no text field has the focus: name the field to type into".to_owned(),
-        )),
-    }
+        )
+    })
 }
 
 /// Flutter's `TextInputAction` of that name.

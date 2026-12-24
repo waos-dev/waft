@@ -8,8 +8,8 @@ use std::time::Duration;
 use crate::{
     AppExitReply, AppExitResponse, AppLifecycleState, ClipboardEvent, DragReport, EditCommand,
     Frame, KeyData, MenuId, NotificationActivation, OpenRequest, PointerReport,
-    ServiceExtensionCall, ServiceExtensionError, TextEditingValue, TextInputAction, TrayIconEvent,
-    TrayIconId, ViewFocusEvent, ViewId,
+    ServiceExtensionCall, ServiceExtensionError, TextEditingValue, TextInputAction,
+    TextInputClientId, TrayIconEvent, TrayIconId, ViewFocusEvent, ViewId,
 };
 
 /// Complete frames and typed view lifecycle notifications.
@@ -205,19 +205,33 @@ pub trait EmbedderClient {
     /// event loop runs due `Timer`s itself; here the client advances its own clock.
     fn wake(&mut self, elapsed: Duration);
 
-    /// Flutter `TextInputClient.updateEditingValue`. The default drops it.
-    fn text_input_editing_value(&mut self, view: ViewId, value: TextEditingValue) {
-        let _ = (view, value);
+    /// Flutter `TextInputClient.updateEditingValue`, for the text field of `view` connected as
+    /// `client` ([`TextInputHost::set_client`](crate::TextInputHost::set_client)). The framework
+    /// drops it for a field no longer connected, or one in another view. The default drops it.
+    fn text_input_editing_value(
+        &mut self,
+        view: ViewId,
+        client: TextInputClientId,
+        value: TextEditingValue,
+    ) {
+        let _ = (view, client, value);
     }
 
-    /// Flutter `TextInputClient.performAction`. The default drops it.
-    fn text_input_action(&mut self, view: ViewId, action: TextInputAction) {
-        let _ = (view, action);
+    /// Flutter `TextInputClient.performAction`, for the text field of `view` connected as
+    /// `client`. The default drops it.
+    fn text_input_action(
+        &mut self,
+        view: ViewId,
+        client: TextInputClientId,
+        action: TextInputAction,
+    ) {
+        let _ = (view, client, action);
     }
 
-    /// Flutter `TextInputClient.connectionClosed`. The default drops it.
-    fn text_input_closed(&mut self, view: ViewId) {
-        let _ = view;
+    /// Flutter `TextInputClient.connectionClosed`, for the text field of `view` connected as
+    /// `client`. The default drops it.
+    fn text_input_closed(&mut self, view: ViewId, client: TextInputClientId) {
+        let _ = (view, client);
     }
 
     /// Flutter `SystemContextMenuClient.handleSystemHide`. The default drops it.

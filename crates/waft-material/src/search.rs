@@ -1799,7 +1799,7 @@ mod tests {
             .into_iter()
             .rev()
             .find_map(|call| match call {
-                waft_test::TextInputCall::SetClient(configuration) => {
+                waft_test::TextInputCall::SetClient(_, configuration) => {
                     Some(configuration.input_action)
                 }
                 _ => None,

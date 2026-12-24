@@ -52,6 +52,7 @@ impl TextPosition {
 /// A way to disambiguate a [`TextPosition`] when its offset could match two
 /// different locations in the rendered string.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum TextAffinity {
     /// The position has affinity for the upstream side of the text position, i.e. in the
     /// direction of the beginning of the string.
@@ -64,6 +65,7 @@ pub enum TextAffinity {
 
 /// A range of characters in a string of text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TextRange {
     /// The index of the first character in the range.
     ///

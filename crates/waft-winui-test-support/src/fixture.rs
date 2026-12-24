@@ -9,8 +9,9 @@ use waft_foundation::{App, AppCell};
 use waft_gestures::GestureBinding;
 use waft_rendering::RenderParagraph;
 use waft_scheduler::SchedulerBinding;
+use waft_services::{TextEditingValue, TextInputAction};
 use waft_test::{MockClipboard, TestPlatform, TestView};
-use waft_widgets::testing::{capture_image, find};
+use waft_widgets::testing::{capture_image, find, send_editing_value, send_text_input_action};
 use waft_widgets::{AnyElement, WidgetRef, WidgetsBinding};
 
 /// Mounts an arbitrary application with simulated time and pointer input.
@@ -208,6 +209,18 @@ impl Fixture {
             }]),
         );
         drop(app);
+        self.cell.checkpoint();
+    }
+
+    /// The input method gives the focused text field `value`.
+    pub fn send_editing_value(&mut self, value: TextEditingValue) {
+        send_editing_value(&mut self.cell.borrow_mut(), value);
+        self.cell.checkpoint();
+    }
+
+    /// The input method has the focused text field perform `action`.
+    pub fn send_text_input_action(&mut self, action: TextInputAction) {
+        send_text_input_action(&mut self.cell.borrow_mut(), action);
         self.cell.checkpoint();
     }
 

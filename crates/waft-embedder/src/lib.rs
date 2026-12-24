@@ -111,7 +111,7 @@ pub use http::{
 pub use image::{
     ImageCodec, ImageCodecFuture, ImageDecodeError, ImageFrame, ImageFrameFuture, ImageRepetition,
 };
-pub use key::{KeyData, KeyEventDeviceType, KeyEventType};
+pub use key::{KeyData, KeyEventDeviceType, KeyEventType, KeyReply};
 pub use locale::Locale;
 pub use media::{
     Camera, CameraDevice, CameraError, CameraFacing, CameraFormat, CameraId, CameraInterruption,

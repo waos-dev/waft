@@ -36,11 +36,12 @@ use crate::windows::RequestedWindow;
 use crate::windows_os::Windows;
 use waft_embedder::image_codecs::ImageCodecs;
 use waft_embedder::{
-    AppExit, Brightness, Cameras, CaptionSettings, Clipboard, CompositionLayer, Compositor,
-    Dispatcher, DockMenu, EmbeddedView, FileDialogs, Files, FontSource, GpuId, HardwareBuffer,
-    HostEmbeddedView, HttpClient, ImageCodecFuture, Locale, MediaAssets, MenuBar, Notifications,
-    Opener, Platform, Players, PointerReport, PopupMenus, RequestId, Screens, SignedDuration,
-    SystemFontSource, SystemGpu, TargetPlatform, TrayIcons, VideoFrame, VideoFrameReaders,
+    AppExit, Brightness, Cameras, CaptionSettings, Clipboard, ClipboardEvent, CompositionLayer,
+    Compositor, Dispatcher, DockMenu, EditCommand, EmbeddedView, FileDialogs, Files, FontSource,
+    GpuId, HardwareBuffer, HostEmbeddedView, HttpClient, ImageCodecFuture, KeyData, KeyReply,
+    Locale, MediaAssets, MenuBar, Notifications, Opener, Platform, Players, PointerReport,
+    PopupMenus, RequestId, Screens, SignedDuration, SystemFontSource, SystemGpu, TargetPlatform,
+    TextEditingValue, TextInputAction, TextInputClientId, TrayIcons, VideoFrame, VideoFrameReaders,
     ViewEmbedder, ViewError, ViewFocusEvent, ViewHost, ViewId, ViewMetrics, ViewRef, VsyncWaiter,
     WindowConfig,
 };
@@ -544,6 +545,42 @@ impl HostEmbeddedView for WinitEmbeddedView {
         self.send(EmbedderRequest::SetViewInSight(self.view, in_sight));
     }
 
+    fn window_changed(&self) {
+        self.send(EmbedderRequest::WindowChanged(self.view));
+    }
+
+    fn request_close(&self) {
+        self.send(EmbedderRequest::RequestClose(self.view));
+    }
+
+    /// As a window's input method's edits are reported.
+    fn send_text_input_editing_value(&self, client: TextInputClientId, value: TextEditingValue) {
+        self.send(EmbedderRequest::SendTextInputEditingValue(
+            self.view, client, value,
+        ));
+    }
+
+    /// As a window's input method's actions are reported.
+    fn send_text_input_action(&self, client: TextInputClientId, action: TextInputAction) {
+        self.send(EmbedderRequest::SendTextInputAction(
+            self.view, client, action,
+        ));
+    }
+
+    fn send_text_input_closed(&self, client: TextInputClientId) {
+        self.send(EmbedderRequest::SendTextInputClosed(self.view, client));
+    }
+
+    /// As the Edit menu's copy, cut and paste are reported.
+    fn send_clipboard_event(&self, event: ClipboardEvent) {
+        self.send(EmbedderRequest::SendClipboardEvent(self.view, event));
+    }
+
+    /// As the Edit menu's other commands are reported.
+    fn send_edit_command(&self, command: EditCommand) {
+        self.send(EmbedderRequest::SendEditCommand(self.view, command));
+    }
+
     fn remove(&self) {
         self.send(EmbedderRequest::RemoveView(self.view));
     }
@@ -564,14 +601,20 @@ impl ViewEmbedder for WinitPlatform {
         let (view_layer, opaque) = System::view_layer_on(layer).ok_or(ViewError::Unsupported)?;
         let request_id = self.take_request_id();
         let id = self.state.views().take_id();
-        let view = WinitView::new(id, self.state.gpu(), !opaque, host)
-            .with_request(request_id, initial_data);
-        self.send_to_embedder(EmbedderRequest::AddView(Rc::new(view), view_layer, metrics));
+        let view = Rc::new(
+            WinitView::new(id, self.state.gpu(), !opaque, host)
+                .with_request(request_id, initial_data),
+        );
+        self.send_to_embedder(EmbedderRequest::AddView(
+            Rc::clone(&view),
+            view_layer,
+            metrics,
+        ));
         let embedded = WinitEmbeddedView {
             view: id,
             requests: Rc::clone(self.state.requests()),
         };
-        Ok(EmbeddedView::new(request_id, Box::new(embedded)))
+        Ok(EmbeddedView::new(request_id, view, Box::new(embedded)))
     }
 
     /// On a turn of the main loop, as the host's own reports are sent.
@@ -582,5 +625,11 @@ impl ViewEmbedder for WinitPlatform {
     /// On a turn of the main loop, as a window's own focus changes are reported.
     fn send_view_focus_event(&self, event: ViewFocusEvent) {
         self.send_to_embedder(EmbedderRequest::SendViewFocusEvent(event));
+    }
+
+    /// On a turn of the main loop, as the host's own keys are reported; `reply` hears the
+    /// framework's answer there, or not handled if the loop ends first.
+    fn send_key_data(&self, data: KeyData, reply: KeyReply) {
+        self.send_to_embedder(EmbedderRequest::SendKeyData(data, reply));
     }
 }

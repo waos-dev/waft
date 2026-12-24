@@ -38,8 +38,8 @@ use objc2_ui_kit::{
     UITextSpellCheckingType, UITextStorageDirection, UIView,
 };
 use waft_embedder::{
-    Matrix4, Offset, Rect, SelectionRect, TextAffinity, TextDirection, TextEditingValue, TextRange,
-    TextSelection, ViewId,
+    Matrix4, Offset, Rect, SelectionRect, TextAffinity, TextDirection, TextEditingValue,
+    TextInputClientId, TextRange, TextSelection, ViewId,
 };
 
 use super::geometry::{
@@ -52,7 +52,11 @@ use super::traits::Traits;
 use crate::host::{HostEvent, deliver};
 
 pub(crate) struct Field {
+    /// The view the field is in, which each edit and action it reports names.
     view: ViewId,
+    /// The client the field is for, which each edit and action it reports carries: Flutter's
+    /// `textInputClient`.
+    client: TextInputClientId,
     text: Retained<NSMutableString>,
     selected: Cell<NSRange>,
     marked: Cell<Option<NSRange>>,
@@ -97,7 +101,7 @@ define_class!(
             let resigned: bool = unsafe { msg_send![super(self), resignFirstResponder] };
             let ivars = self.ivars();
             if resigned && !ivars.resigning_from_framework.get() && ivars.connected.get() {
-                deliver(HostEvent::TextInputClosed(ivars.view));
+                deliver(HostEvent::TextInputClosed(ivars.view, ivars.client));
             }
             resigned
         }
@@ -681,10 +685,15 @@ impl WaftTextField {
 }
 
 impl WaftTextField {
-    /// The field of the view numbered `view`, unconfigured, with no text.
-    pub(crate) fn new(main_thread: MainThreadMarker, view: ViewId) -> Retained<WaftTextField> {
+    /// The field of `client` in the view numbered `view`, unconfigured, with no text.
+    pub(crate) fn new(
+        main_thread: MainThreadMarker,
+        view: ViewId,
+        client: TextInputClientId,
+    ) -> Retained<WaftTextField> {
         let this = main_thread.alloc().set_ivars(Field {
             view,
+            client,
             text: NSMutableString::new(),
             selected: Cell::new(NSRange::new(0, 0)),
             marked: Cell::new(None),
@@ -973,8 +982,8 @@ impl WaftTextField {
             let traits = self.ivars().traits.borrow();
             (traits.multiline, traits.input_action)
         };
-        let view = self.ivars().view;
-        deliver(HostEvent::TextInputAction(view, input_action));
+        let Field { view, client, .. } = self.ivars();
+        deliver(HostEvent::TextInputAction(*view, *client, input_action));
         multiline && input_action == waft_embedder::TextInputAction::Newline
     }
 
@@ -999,7 +1008,7 @@ impl WaftTextField {
                 .affinity(ivars.selection_affinity.get()),
             )
             .composing(composing);
-        deliver(HostEvent::TextEdited(ivars.view, value));
+        deliver(HostEvent::TextEdited(ivars.view, ivars.client, value));
     }
 
     /// Flutter's `positionFromPosition:offset:`: `offset` graphemes on from `index`; `None` past

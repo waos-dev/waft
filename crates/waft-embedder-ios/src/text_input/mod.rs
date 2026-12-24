@@ -22,8 +22,8 @@ use std::cell::{Cell, RefCell};
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, Message};
 use waft_embedder::{
-    Matrix4, Rect, SelectionRect, Size, TextEditingValue, TextInputConfiguration, TextInputHost,
-    ViewId,
+    Matrix4, Rect, SelectionRect, Size, TextEditingValue, TextInputClientId,
+    TextInputConfiguration, TextInputHost, ViewId,
 };
 
 use field::WaftTextField;
@@ -78,8 +78,8 @@ impl IosTextInput {
 
     /// A new field for a client, in the view's `UIView`, the last client's leaving the view now
     /// or, where it still has the keyboard, once the new one takes it.
-    fn new_field(&self) -> Option<Retained<WaftTextField>> {
-        let field = WaftTextField::new(MainThreadMarker::new()?, self.view);
+    fn new_field(&self, client: TextInputClientId) -> Option<Retained<WaftTextField>> {
+        let field = WaftTextField::new(MainThreadMarker::new()?, self.view, client);
         if let Some(host) = self.host.borrow().as_ref() {
             host.addSubview(&field);
         }
@@ -107,9 +107,9 @@ impl IosTextInput {
 impl TextInputHost for IosTextInput {
     /// Flutter's `setTextInputClient:withConfiguration:`: a field of the new client's, with its
     /// keyboard's traits.
-    fn set_client(&self, configuration: &TextInputConfiguration) {
+    fn set_client(&self, client: TextInputClientId, configuration: &TextInputConfiguration) {
         self.removal_pending.set(false);
-        if let Some(field) = self.new_field() {
+        if let Some(field) = self.new_field(client) {
             field.configure(Traits::of(configuration));
         }
     }

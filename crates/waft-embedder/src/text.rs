@@ -469,6 +469,7 @@ impl Default for TextHeightBehavior {
 /// The order of this enum must match the order of the values in
 /// `TextDirection.h`'s `TextDirection`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum TextDirection {
     /// The text flows from right to left (e.g. Arabic, Hebrew).
     Rtl,

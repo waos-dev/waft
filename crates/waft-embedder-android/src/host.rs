@@ -749,20 +749,25 @@ impl<C: EmbedderClient> Host<C> {
         self.platform.shortcuts.hand_on(arrived.shortcut_taps);
     }
 
-    /// Hands the client what the keyboards did to the fields that take text, each in its view, in
-    /// the order they did it; what was typed into a view that is the app's no more is dropped.
+    /// Hands the client what the keyboards did to the fields that take text, each for its text
+    /// input client and its view, in the order they did it; what was meant for a client the
+    /// framework has since replaced or cleared is dropped.
     fn hand_on_typing(&mut self) {
         let typed = crate::text_input::take();
         let Some(client) = &mut self.client else {
             return;
         };
-        for (view, event) in typed {
-            if self.views.get(view).is_none() {
+        for (text_input_client, event) in typed {
+            let Some(view) = self.views.view_of_client(text_input_client) else {
                 continue;
-            }
+            };
             match event {
-                TextInputEvent::Edited(value) => client.text_input_editing_value(view, value),
-                TextInputEvent::Action(action) => client.text_input_action(view, action),
+                TextInputEvent::Edited(value) => {
+                    client.text_input_editing_value(view, text_input_client, value)
+                }
+                TextInputEvent::Action(action) => {
+                    client.text_input_action(view, text_input_client, action)
+                }
             }
         }
     }

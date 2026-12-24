@@ -7,7 +7,8 @@
 //! client the app attached last, through [`TextInput`](waft_services::TextInput), as a
 //! platform's message does.
 
-use waft_embedder::{EmbedderClient, TextAffinity, TextInputAction};
+use waft_embedder::{EmbedderClient, TextAffinity, TextInputAction, TextInputClientId, ViewId};
+use waft_foundation::App;
 use waft_services::{TextEditingValue, TextInput};
 
 use super::find;
@@ -41,6 +42,34 @@ impl WidgetTester {
     }
 }
 
+/// The text field that has the focus takes `value`, as the host's input method sends it, for a test
+/// that runs an `App` without a [`WidgetTester`].
+///
+/// # Panics
+///
+/// If no text field in a view is connected.
+pub fn send_editing_value(app: &mut App, value: TextEditingValue) {
+    let (view, client) = connected_field(app);
+    TextInput::instance(app).handle_editing_value(app, view, client, value);
+}
+
+/// The text field that has the focus performs `action`, as the host's input method sends it, for a
+/// test that runs an `App` without a [`WidgetTester`].
+///
+/// # Panics
+///
+/// If no text field in a view is connected.
+pub fn send_text_input_action(app: &mut App, action: TextInputAction) {
+    let (view, client) = connected_field(app);
+    TextInput::instance(app).handle_action(app, view, client, action);
+}
+
+fn connected_field(app: &mut App) -> (ViewId, TextInputClientId) {
+    TextInput::instance(app)
+        .current_client(app)
+        .expect("a text field in a view is connected")
+}
+
 /// flutter_test's `TestTextInput`: the keyboard a case types on.
 ///
 /// The methods send what a platform sends to the client the app attached last, through the
@@ -62,14 +91,25 @@ impl TestTextInput<'_> {
 
     /// Dart's `testTextInput.updateEditingValue(value)`: the connected field takes `value`.
     pub fn update_editing_value(&mut self, value: TextEditingValue) {
-        let view = self.tester.default_view_id();
-        self.tester.shell().text_input_editing_value(view, value);
+        if let Some((view, client)) = self.client() {
+            self.tester
+                .shell()
+                .text_input_editing_value(view, client, value);
+        }
     }
 
     /// Dart's `testTextInput.receiveAction(action)`: the connected field performs `action`.
     pub fn receive_action(&mut self, action: TextInputAction) {
-        let view = self.tester.default_view_id();
-        self.tester.shell().text_input_action(view, action);
+        if let Some((view, client)) = self.client() {
+            self.tester.shell().text_input_action(view, client, action);
+        }
+    }
+
+    /// The client the app attached last, which Dart's stub keeps from `TextInput.setClient`, while
+    /// it has the connection, and its view.
+    fn client(&self) -> Option<(ViewId, TextInputClientId)> {
+        let mut app = self.tester.cell.borrow_mut();
+        TextInput::instance(&mut app).current_client(&app)
     }
 
     /// Dart's `testTextInput.hasAnyClients`: whether a field has the input connection.

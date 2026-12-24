@@ -16,8 +16,8 @@ test-support = ["dep:pollster", "valo-codec", "valo-codec-software/default"]
 # Opening encoded pictures with valo's decoders (`valo_images`), for a host that decodes with them.
 valo-codec = ["dep:valo-codec"]
 # Serde's derives for the values a host gives a view and takes from it, for an app that sends them
-# between processes.
-serde = ["dep:serde"]
+# between processes; valo's for the transform a text input's geometry carries (`Matrix4`).
+serde = ["dep:serde", "valo/serde"]
 
 [dependencies]
 # A body's bytes, shared when it is sent again.

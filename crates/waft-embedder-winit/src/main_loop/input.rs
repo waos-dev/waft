@@ -20,7 +20,6 @@ use winit::event_loop::{ActiveEventLoop, AsyncRequestSerial, DndAction};
 use winit::window::WindowId;
 
 use crate::drag_drop::Carried;
-use crate::ime::ImeOutcome;
 use crate::os::System;
 use crate::os::capabilities::{NativeMenus, PointerQueries};
 use crate::pointer::PointerStamp;
@@ -265,12 +264,18 @@ impl<C: EmbedderClient> MainLoop<C> {
         let view = open.view.id();
         match open.host.type_key(event, self.keyboard.modifiers()) {
             Typed::Nothing => {}
-            Typed::Edited(value) => self.client.text_input_editing_value(view, value),
-            Typed::Entered { edited, action } => {
+            Typed::Edited(client, value) => {
+                self.client.text_input_editing_value(view, client, value)
+            }
+            Typed::Entered {
+                client,
+                edited,
+                action,
+            } => {
                 if let Some(value) = edited {
-                    self.client.text_input_editing_value(view, value);
+                    self.client.text_input_editing_value(view, client, value);
                 }
-                self.client.text_input_action(view, action);
+                self.client.text_input_action(view, client, action);
             }
         }
     }
@@ -279,10 +284,9 @@ impl<C: EmbedderClient> MainLoop<C> {
         let Some(open) = self.windows().by_window(id) else {
             return;
         };
-        let view_id = open.view.id();
-        match open.host.take_ime(&ime) {
-            ImeOutcome::None => {}
-            ImeOutcome::Value(value) => self.client.text_input_editing_value(view_id, value),
+        if let Some((client, value)) = open.host.take_ime(&ime) {
+            self.client
+                .text_input_editing_value(open.view.id(), client, value);
         }
     }
 

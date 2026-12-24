@@ -4,11 +4,17 @@
 
 #![allow(dead_code, reason = "each test binary uses a part of it")]
 
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::time::Duration;
 
-use std::sync::Arc;
-
-use waft_embedder::{Instant, PlatformRef, RequestId, Scene, Size, View, WindowConfig, WindowRef};
+use waft_embedder::{
+    CompositionLayer, EmbeddedView, HostWindow, IconImage, Instant, PlatformRef, RawWindowHandle,
+    Rect, RequestId, Scene, ScreenId, Size, SystemBars, SystemMouseCursorKind, TextInputHost, View,
+    ViewConstraints, ViewFocusDirection, ViewFocusState, ViewHost, ViewMetrics, ViewRef,
+    WindowConfig, WindowRef, WindowSizeLimits,
+};
 
 /// How long a test that steps through time waits between its steps' checks.
 pub const TICK: Duration = Duration::from_millis(16);
@@ -87,6 +93,131 @@ pub fn take_opened_windows(
             None => true,
         }
     });
+}
+
+/// A window the app keeps itself around a view it adds, as one another process shows is: it owns
+/// the view's handle, and so the view, until it closes, and shows nothing.
+pub struct KeptWindow {
+    /// The added view's layer, which the app holds as long as the view draws into it.
+    layer: Arc<dyn CompositionLayer>,
+    embedded: RefCell<Option<EmbeddedView>>,
+}
+
+impl KeptWindow {
+    /// A window around a view added for it.
+    pub fn open(platform: &PlatformRef) -> Rc<KeptWindow> {
+        let layer = platform
+            .compositor()
+            .expect("the macOS host has a compositor")
+            .make_layer(false);
+        let window = Rc::new(KeptWindow {
+            layer,
+            embedded: RefCell::default(),
+        });
+        let host = KeptWindowHost {
+            window: Rc::downgrade(&window),
+        };
+        let metrics = ViewMetrics {
+            physical_size: [200.0, 100.0],
+            physical_constraints: ViewConstraints::tight(200.0, 100.0),
+            ..ViewMetrics::default()
+        };
+        let embedded = platform
+            .view_embedder()
+            .expect("the macOS host embeds views")
+            .add_view(&window.layer, metrics, Rc::new(host), None)
+            .expect("the macOS host adds a view on a layer of its compositor's");
+        window.embedded.replace(Some(embedded));
+        window
+    }
+
+    /// The window changed, as its system says.
+    pub fn report_changed(&self) {
+        self.with_embedded(EmbeddedView::window_changed);
+    }
+
+    /// The window's user asked to close it.
+    pub fn request_close(&self) {
+        self.with_embedded(EmbeddedView::request_close);
+    }
+
+    fn with_embedded<T>(&self, call: impl FnOnce(&EmbeddedView) -> T) -> T {
+        call(self.embedded.borrow().as_ref().expect("the window is open"))
+    }
+}
+
+impl HostWindow for KeptWindow {
+    fn view(&self) -> ViewRef {
+        self.with_embedded(EmbeddedView::view)
+    }
+
+    /// The window lets go of its view, which removes it.
+    fn close(&self) {
+        self.embedded.take();
+    }
+
+    fn frame(&self) -> Rect {
+        Rect::from_ltwh(0.0, 0.0, 200.0, 100.0)
+    }
+
+    fn set_frame(&self, _frame: Rect, _animate: Option<Duration>) {}
+    fn set_title(&self, _title: &str) {}
+    fn set_icon(&self, _icon: Option<&IconImage>) {}
+    fn show(&self) {}
+    fn hide(&self) {}
+    fn activate(&self) {}
+    fn drag(&self) {}
+    fn set_maximized(&self, _maximized: bool) {}
+    fn set_minimized(&self, _minimized: bool) {}
+    fn set_fullscreen(&self, _fullscreen: bool, _screen: Option<ScreenId>) {}
+
+    fn is_minimized(&self) -> bool {
+        false
+    }
+
+    fn is_occluded(&self) -> bool {
+        false
+    }
+
+    fn is_maximized(&self) -> bool {
+        false
+    }
+
+    fn is_fullscreen(&self) -> bool {
+        false
+    }
+
+    fn size_limits(&self) -> Option<&dyn WindowSizeLimits> {
+        None
+    }
+
+    fn native_handle(&self) -> Option<RawWindowHandle> {
+        None
+    }
+}
+
+/// The host of a [`KeptWindow`]'s view, which holds the window weakly, as the window owns the
+/// view's handle.
+struct KeptWindowHost {
+    window: Weak<KeptWindow>,
+}
+
+impl ViewHost for KeptWindowHost {
+    fn text_input(&self) -> Option<&dyn TextInputHost> {
+        None
+    }
+
+    fn activate_system_cursor(&self, _device: i64, _kind: SystemMouseCursorKind) {}
+
+    fn request_focus_change(&self, _state: ViewFocusState, _direction: ViewFocusDirection) {}
+
+    fn system_bars(&self) -> Option<&dyn SystemBars> {
+        None
+    }
+
+    fn window(&self) -> Option<WindowRef> {
+        Some(self.window.upgrade()?)
+    }
 }
 
 /// What the tests ask of Win32 that the embedder offers no call for.

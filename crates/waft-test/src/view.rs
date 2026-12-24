@@ -51,6 +51,8 @@ pub struct TestView {
     /// The host the app gave a view it added, which takes what the view asks of the system in
     /// place of `host`.
     app_host: Option<Rc<dyn ViewHost>>,
+    /// Whether the app removed the view it added, which is in no window from now on.
+    removed: Cell<bool>,
 }
 
 impl TestView {
@@ -88,6 +90,7 @@ impl TestView {
             window: RefCell::new(None),
             host: TestViewHost::default(),
             app_host: None,
+            removed: Cell::new(false),
         }
     }
 
@@ -274,6 +277,12 @@ impl TestView {
         *self.window.borrow_mut() = window;
     }
 
+    /// The app removed the view it added, as it dropped the view's handle: the view is in no
+    /// window from now on, not even its host's, while the framework may still hold it.
+    pub(crate) fn remove(&self) {
+        self.removed.set(true);
+    }
+
     /// Applies `change` to the metrics, then tells the listener. A new physical size is the
     /// view's size from now on.
     fn change_metrics(&self, change: impl FnOnce(&mut ViewMetrics)) {
@@ -332,7 +341,44 @@ impl View for TestView {
         self.request_id
     }
 
+    /// The test's window around the view, else the window the host the app gave keeps around
+    /// it, until the app removes the view.
     fn window(&self) -> Option<WindowRef> {
-        Some(self.test_window()? as WindowRef)
+        if self.removed.get() {
+            return None;
+        }
+        match self.test_window() {
+            Some(window) => Some(window as WindowRef),
+            None => self.host().window(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use waft_embedder::{View, WindowConfig, WindowRef};
+
+    use super::TestView;
+    use crate::{TestViewHost, TestWindow};
+
+    #[test]
+    fn a_view_the_app_added_is_in_the_window_its_host_keeps() {
+        let kept: WindowRef =
+            TestWindow::around(TestView::new(300.0, 200.0), WindowConfig::default());
+        let host = TestViewHost::in_window(Rc::clone(&kept));
+        let added = TestView::new(200.0, 100.0).with_host(Rc::new(host));
+        let window = added.window().expect("the view is in its host's window");
+        assert!(Rc::ptr_eq(&window, &kept));
+    }
+
+    #[test]
+    fn a_view_the_app_removed_is_in_no_window() {
+        let kept: WindowRef =
+            TestWindow::around(TestView::new(300.0, 200.0), WindowConfig::default());
+        let added = TestView::new(200.0, 100.0).with_host(Rc::new(TestViewHost::in_window(kept)));
+        added.remove();
+        assert!(added.window().is_none());
     }
 }

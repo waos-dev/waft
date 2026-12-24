@@ -62,8 +62,8 @@ Every embedder takes the same shape, whatever its system; the winit embedder (`c
 - Answer limits for each window its user resizes, and none where the system sizes the app's windows itself, as on a phone; hold the window's content, without the system's title bar and border, between them as the user resizes it, in logical points, and drop a limit set to none.
 
 **Views the app adds on layers**
-- `Platform::view_embedder`, `ViewEmbedder::add_view`, `set_view_metrics`, `set_view_in_sight`, `remove_view`, `send_pointer_reports`, `send_view_focus_event`
-- Where the compositor shows a view's drawing as a composition layer's content, give the app a view embedder, and elsewhere none. Add a view on a layer of the app's own on a turn of the loop, as a window's view is added, carrying the request's id and asking the app's host what it asks of the system, and refuse at once a layer the view cannot draw into. Give the view the metrics, the sight and the end the app says, refusing them for any other view and reporting the first refusal, and hand the client the pointer reports and focus changes the app sends as the host's own (native-surfaces decisions 33 and 36, `waos/docs/proposals/2026-10-30-native-surfaces.md`).
+- `Platform::view_embedder`, `ViewEmbedder::add_view`, `send_pointer_reports`, `send_view_focus_event`, `send_key_data`, `KeyReply`, `EmbeddedView::view`, `set_metrics`, `set_in_sight`, `window_changed`, `request_close`, `send_text_input_editing_value`, `send_text_input_action`, `send_text_input_closed`, `send_clipboard_event`, `send_edit_command`, `ViewHost::window`
+- Where the compositor shows a view's drawing as a composition layer's content, give the app a view embedder, and elsewhere none. Add a view on a layer of the app's own on a turn of the loop, as a window's view is added, carrying the request's id and asking the app's host what it asks of the system, and refuse at once a layer the view cannot draw into. Give the view the metrics, the sight and the end the app says, refusing them for any other view and reporting the first refusal, hand the client the pointer reports, focus changes and keys the app sends, and the text input and edit commands it sends through a view's handle, as the host's own, answering the app once whether the framework handled each key, and not handled for a key the framework never saw, and report the changes and close requests of the window the app's host keeps around the view as a window's own; count the app active while a view in such a window has the focus, and visible while one is in sight, as the app says (native-surfaces decisions 33 and 36, `waos/docs/proposals/2026-10-30-native-surfaces.md`).
 
 **Minimized, occluded, maximized, full screen and moved**
 - `HostWindow::is_minimized`, `is_occluded`, `is_maximized`, `is_fullscreen`, `set_fullscreen`, `frame`, `EmbedderClient::window_changed`
@@ -142,8 +142,9 @@ Every embedder takes the same shape, whatever its system; the winit embedder (`c
 - A composing input method gets each key first, then the framework, and a key the framework declines goes on to text input and the system.
 
 **Text input**
-- `ViewHost::text_input`, `TextInputHost`, `EmbedderClient::text_input_*`
+- `ViewHost::text_input`, `TextInputHost`, `TextInputClientId`, `EmbedderClient::text_input_*`
 - Input methods can read and change the text around the caret, so composing, dead keys and accents work.
+- Report each edit, action and closing with the view and the client it is for, the one `set_client` gave, as Flutter's engine sends its `clientId`, so the framework drops what was meant for a client it has since replaced. Keep the client with the editing session it is for, and end the last session, its composition with it, before a new client's starts, so that no field's text is reported as another's.
 - Hear the framework's calls as Flutter's engine does: a new client, show, the client's configuration changed, the client cleared, hide; a host whose input method keeps its state by the field it edits, as UIKit does, gives each new client a field of its own.
 
 **Cursor**

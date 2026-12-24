@@ -12,15 +12,14 @@ use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
 use waft_embedder::{
-    SystemMouseCursorKind, TextInputHost, ViewFocusDirection, ViewFocusEvent, ViewFocusState,
-    ViewHost, ViewId,
+    SystemMouseCursorKind, TextEditingValue, TextInputClientId, TextInputHost, ViewFocusDirection,
+    ViewFocusEvent, ViewFocusState, ViewHost, ViewId,
 };
 use winit::event::{Ime, KeyEvent};
 use winit::keyboard::ModifiersState;
 use winit::window::Window;
 
 use crate::app_requests::{AppRequest, AppRequests, WindowRequest};
-use crate::ime::ImeOutcome;
 use crate::mouse_cursor;
 use crate::text_input::{TextInput, Typed};
 
@@ -59,8 +58,8 @@ impl WindowViewHost {
         self.text_input.type_key(event, modifiers)
     }
 
-    /// What an IME event makes of the editing value of the view's text input.
-    pub(crate) fn take_ime(&self, ime: &Ime) -> ImeOutcome {
+    /// The editing value an IME event makes for the client of the view's text input.
+    pub(crate) fn take_ime(&self, ime: &Ime) -> Option<(TextInputClientId, TextEditingValue)> {
         self.text_input.take_ime(ime)
     }
 }

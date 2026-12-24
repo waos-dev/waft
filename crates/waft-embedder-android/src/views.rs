@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use waft_embedder::{View, ViewId};
+use waft_embedder::{TextInputClientId, View, ViewId};
 
 use crate::activity::Activity;
 use crate::view::AndroidView;
@@ -58,6 +58,15 @@ impl Views {
     /// The view numbered `id`, if it is one of the app's.
     pub(crate) fn get(&self, id: ViewId) -> Option<Rc<AndroidView>> {
         self.views.borrow().get(&id).cloned()
+    }
+
+    /// The view the field of `client` takes text in, while it does.
+    pub(crate) fn view_of_client(&self, client: TextInputClientId) -> Option<ViewId> {
+        let views = self.views.borrow();
+        let view = views
+            .values()
+            .find(|view| view.text_input_client() == Some(client))?;
+        Some(view.id())
     }
 
     /// Every view the app has, in the order they came.
