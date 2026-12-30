@@ -34,6 +34,9 @@ pub struct SigningSettings<'a> {
     /// entitlements do not allow.
     pub hardened_runtime: bool,
     pub entitlements: Option<&'a Path>,
+    /// Preserves existing entitlements on re-signed third-party code (`--preserve-metadata=entitlements`)
+    /// when `entitlements` is `None`.
+    pub preserve_entitlements: bool,
     /// A secure timestamp from Apple's server, which notarization requires. Without one the
     /// signature is made offline.
     pub timestamp: bool,
@@ -218,6 +221,8 @@ pub fn sign(path: &Path, settings: &SigningSettings) -> Result<()> {
             .arg("--entitlements")
             .arg(entitlements)
             .arg("--generate-entitlement-der");
+    } else if settings.preserve_entitlements {
+        command.arg("--preserve-metadata=entitlements");
     }
     command.arg(if settings.timestamp {
         "--timestamp"

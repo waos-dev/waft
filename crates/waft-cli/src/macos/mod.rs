@@ -2,15 +2,19 @@
 //! and the Android package are, and notarized when the environment holds the credentials.
 //!
 //! The bundle holds the app's executable in `Contents/MacOS`, its `Info.plist`, its icon and
-//! resources in `Contents/Resources`, and the helpers and libraries it carries (`carried.rs`). It
-//! is signed with `APPLE_SIGNING_IDENTITY`'s identity, else the keychain's Apple Development
-//! certificate, so that permission grants such as Accessibility survive a rebuild, else ad hoc;
-//! with an identity of the keychain's, under the hardened runtime. It is signed inside out: each
-//! helper and library first, with no entitlements of its own, then the bundle, with the app's own
-//! and the hardened runtime's leave to open each device it declares a usage description for. A build for distribution (`build macos`, `build dmg`) is
-//! notarized when the environment holds the credentials (`notarization`); `run` never is.
+//! resources in `Contents/Resources`, the workspace helpers and libraries it carries
+//! (`carried.rs`), and any prebuilt frameworks it carries in `Contents/Frameworks`
+//! (`frameworks.rs`). It is signed with `APPLE_SIGNING_IDENTITY`'s identity, else the keychain's
+//! Apple Development certificate, so that permission grants such as Accessibility survive a
+//! rebuild, else ad hoc; with an identity of the keychain's, under the hardened runtime. It is
+//! signed inside out: each workspace helper and library with no entitlements of its own, each
+//! prebuilt framework (with its nested bundles and Mach-O binaries) preserving any existing nested
+//! entitlements, then the bundle with the app's own and the hardened runtime's leave to open each
+//! device it declares a usage description for. A build for distribution (`build macos`, `build
+//! dmg`) is notarized when the environment holds the credentials (`notarization`); `run` never is.
 
 mod disk_image;
+mod frameworks;
 mod notarization;
 
 use std::fs;
@@ -113,17 +117,31 @@ impl Signing {
             identity: &self.identity,
             hardened_runtime: false,
             entitlements: None,
+            preserve_entitlements: false,
             timestamp: self.notarization.is_some(),
         })
     }
 
-    /// How the bundle is signed, with `entitlements`, and each helper and library in it, with
-    /// none.
+    /// How the bundle is signed, with `entitlements`, and each workspace helper and library in it,
+    /// with none.
     fn settings<'a>(&'a self, entitlements: Option<&'a Path>) -> SigningSettings<'a> {
         SigningSettings {
             identity: &self.identity,
             hardened_runtime: matches!(self.identity, SigningIdentity::Keychain(_)),
             entitlements,
+            preserve_entitlements: false,
+            timestamp: self.notarization.is_some(),
+        }
+    }
+
+    /// How a prebuilt framework and its nested binaries are signed: under the hardened runtime
+    /// when signed with a certificate, preserving any entitlements the framework ships with.
+    fn framework_settings(&self) -> SigningSettings<'_> {
+        SigningSettings {
+            identity: &self.identity,
+            hardened_runtime: matches!(self.identity, SigningIdentity::Keychain(_)),
+            entitlements: None,
+            preserve_entitlements: true,
             timestamp: self.notarization.is_some(),
         }
     }
@@ -166,6 +184,7 @@ fn make_app(project: &Project, profile: Profile, signing: &Signing) -> Result<Pa
         bail!("macOS builds need macOS");
     }
     let minimum_version = minimum_version(project)?;
+    let resolved_frameworks = frameworks::resolve(&project.macos)?;
     let carried = carried::targets(&project.macos);
     let carried_targets: Vec<Target> = carried.iter().map(|carried| carried.target).collect();
     let (executable, carried_files) = cargo::build_with(
@@ -189,7 +208,12 @@ fn make_app(project: &Project, profile: Profile, signing: &Signing) -> Result<Pa
     let resources = contents.join("Resources");
     fs::create_dir_all(contents.join("MacOS"))?;
     fs::create_dir_all(&resources)?;
-    fs::copy(&executable, contents.join("MacOS").join(&project.bin))?;
+    let placed_executable = contents.join("MacOS").join(&project.bin);
+    fs::copy(&executable, &placed_executable)?;
+    let needs_frameworks_rpath = !resolved_frameworks.is_empty();
+    if needs_frameworks_rpath {
+        frameworks::ensure_rpath(&placed_executable)?;
+    }
     let icon = write_icon(project, &resources, &out)?;
     let info = apple::merge_info_plist(
         info_plist(project, icon, &minimum_version),
@@ -198,8 +222,15 @@ fn make_app(project: &Project, profile: Profile, signing: &Signing) -> Result<Pa
     )?;
     plist::to_file_xml(contents.join("Info.plist"), &Value::Dictionary(info))?;
     copy_resources(project, &resources)?;
+    let helper_dir = contents.join("Helpers");
     for placed in carried::put_in(&contents, &carried, &carried_files)? {
+        if needs_frameworks_rpath && placed.starts_with(&helper_dir) {
+            frameworks::ensure_rpath(&placed)?;
+        }
         apple::sign(&placed, &signing.settings(None))?;
+    }
+    for placed in frameworks::put_in(&contents, &resolved_frameworks)? {
+        frameworks::sign(&placed, &signing.framework_settings())?;
     }
     let entitlements = write_entitlements(project, &out)?;
     apple::sign(&app, &signing.settings(entitlements.as_deref()))?;
@@ -210,9 +241,11 @@ fn make_app(project: &Project, profile: Profile, signing: &Signing) -> Result<Pa
 /// the system it needs, its high-resolution drawing, whether it stays out of the Dock, and the
 /// kinds of file it opens.
 /// The keys of a macOS app's `Info.plist` that are defaults, which the app's own overrides, besides
-/// every bundle's (`apple::DEFAULT_KEYS`): drawing at the screen's resolution. Every other key
-/// [`info_plist`] writes is Waft's, `LSMinimumSystemVersion` among them.
-const DEFAULT_KEYS: [apple::KeyPath; 1] = [&["NSHighResolutionCapable"]];
+/// every bundle's (`apple::DEFAULT_KEYS`): drawing at the screen's resolution, and the bundle's
+/// build version (`CFBundleVersion`, so updaters such as Sparkle can use an incrementing build
+/// number independent of the Cargo version). Every other key [`info_plist`] writes is Waft's,
+/// `LSMinimumSystemVersion` among them.
+const DEFAULT_KEYS: [apple::KeyPath; 2] = [&["NSHighResolutionCapable"], &["CFBundleVersion"]];
 
 /// Every default key of a macOS app's `Info.plist`.
 fn default_keys() -> Vec<apple::KeyPath> {
@@ -440,5 +473,317 @@ mod tests {
             "{refusal:#}"
         );
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_apps_info_plist_may_override_cf_bundle_version_on_macos() {
+        let dir = std::env::temp_dir().join(format!("waft-macos-build-ver-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let apps = dir.join("Info.plist");
+        let mut info = Dictionary::new();
+        info.insert("CFBundleVersion".into(), "42".into());
+        info.insert("SUFeedURL".into(), "https://example.com/appcast.xml".into());
+        Value::Dictionary(info).to_file_xml(&apps).unwrap();
+
+        let merged = apple::merge_info_plist(
+            info_plist(&Project::example(), None, "12.0"),
+            Some(&apps),
+            &default_keys(),
+        )
+        .unwrap();
+
+        assert_eq!(merged["CFBundleVersion"].as_string(), Some("42"));
+        assert_eq!(
+            merged["SUFeedURL"].as_string(),
+            Some("https://example.com/appcast.xml")
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Compiles a minimal real Mach-O binary (`dylib` or executable) with the system C compiler
+    /// and strips any automatic Apple-silicon linker signature so tests verify our own signing.
+    #[cfg(target_os = "macos")]
+    fn compile_unsigned_mach_o(src: &Path, out: &Path, extra_args: &[&str]) {
+        fs::create_dir_all(out.parent().unwrap()).unwrap();
+        let status = Command::new("cc")
+            .args(extra_args)
+            .arg(src)
+            .arg("-o")
+            .arg(out)
+            .status()
+            .unwrap();
+        assert!(status.success(), "cc failed building {}", out.display());
+        let strip = Command::new("codesign")
+            .args(["--remove-signature"])
+            .arg(out)
+            .status()
+            .unwrap();
+        assert!(
+            strip.success(),
+            "codesign --remove-signature failed for {}",
+            out.display()
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    fn write_bundle_plist(path: &Path, id: &str, exe: &str, pkg_type: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut dict = Dictionary::new();
+        dict.insert("CFBundleIdentifier".into(), id.into());
+        dict.insert("CFBundleExecutable".into(), exe.into());
+        dict.insert("CFBundlePackageType".into(), pkg_type.into());
+        dict.insert("CFBundleShortVersionString".into(), "1.0".into());
+        dict.insert("CFBundleVersion".into(), "1".into());
+        Value::Dictionary(dict).to_file_xml(path).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn build_sparkle_fixture(root: &Path) -> PathBuf {
+        use std::os::unix::fs::symlink;
+
+        let c_exe = root.join("stub_main.c");
+        let c_lib = root.join("stub_lib.c");
+        fs::write(&c_exe, "int main(void) { return 0; }\n").unwrap();
+        fs::write(&c_lib, "int waft_stub(void) { return 42; }\n").unwrap();
+
+        let fw = root.join("vendor/Sparkle.framework");
+        let ver_b = fw.join("Versions/B");
+        compile_unsigned_mach_o(
+            &c_lib,
+            &ver_b.join("Sparkle"),
+            &[
+                "-dynamiclib",
+                "-install_name",
+                "@rpath/Sparkle.framework/Versions/B/Sparkle",
+            ],
+        );
+        compile_unsigned_mach_o(&c_exe, &ver_b.join("Autoupdate"), &[]);
+
+        write_bundle_plist(
+            &ver_b.join("Resources/Info.plist"),
+            "org.example.Sparkle",
+            "Sparkle",
+            "FMWK",
+        );
+
+        let updater = ver_b.join("Updater.app");
+        write_bundle_plist(
+            &updater.join("Contents/Info.plist"),
+            "org.example.Sparkle.Updater",
+            "Updater",
+            "APPL",
+        );
+        compile_unsigned_mach_o(&c_exe, &updater.join("Contents/MacOS/Updater"), &[]);
+
+        let downloader = ver_b.join("XPCServices/Downloader.xpc");
+        write_bundle_plist(
+            &downloader.join("Contents/Info.plist"),
+            "org.example.Sparkle.Downloader",
+            "Downloader",
+            "XPC!",
+        );
+        compile_unsigned_mach_o(&c_exe, &downloader.join("Contents/MacOS/Downloader"), &[]);
+
+        symlink("B", fw.join("Versions/Current")).unwrap();
+        symlink("Versions/Current/Sparkle", fw.join("Sparkle")).unwrap();
+        symlink("Versions/Current/Autoupdate", fw.join("Autoupdate")).unwrap();
+        symlink("Versions/Current/Resources", fw.join("Resources")).unwrap();
+        symlink("Versions/Current/Updater.app", fw.join("Updater.app")).unwrap();
+        symlink("Versions/Current/XPCServices", fw.join("XPCServices")).unwrap();
+        fw
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_bundled_framework_with_symlinks_and_nested_code_passes_strict_codesign_verification() {
+        let mut project = app("macos-framework-signing");
+        let fw = build_sparkle_fixture(&project.root);
+
+        project.macos.frameworks = vec![fw];
+        let app = built(&project);
+
+        let placed_fw = app.join("Contents/Frameworks/Sparkle.framework");
+        assert!(
+            fs::symlink_metadata(placed_fw.join("Versions/Current"))
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "framework version symlink must be preserved"
+        );
+        assert!(
+            fs::symlink_metadata(placed_fw.join("Sparkle"))
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "framework top-level symlink must be preserved"
+        );
+
+        for target in [
+            placed_fw.join("Versions/B/Autoupdate"),
+            placed_fw.join("Versions/B/Updater.app"),
+            placed_fw.join("Versions/B/XPCServices/Downloader.xpc"),
+            placed_fw.clone(),
+        ] {
+            let verify = Command::new("codesign")
+                .args(["--verify", "--strict"])
+                .arg(&target)
+                .output()
+                .unwrap();
+            assert!(
+                verify.status.success(),
+                "codesign --verify failed for {}: {}",
+                target.display(),
+                String::from_utf8_lossy(&verify.stderr)
+            );
+            let details = Command::new("codesign")
+                .args(["-dvv"])
+                .arg(&target)
+                .output()
+                .unwrap();
+            let info = String::from_utf8_lossy(&details.stderr);
+            assert!(
+                !info.contains("linker-signed"),
+                "expected {} to be explicitly signed, not linker-signed: {info}",
+                target.display()
+            );
+        }
+
+        let deep_verify = Command::new("codesign")
+            .args(["--verify", "--deep", "--strict"])
+            .arg(&app)
+            .output()
+            .unwrap();
+        assert!(
+            deep_verify.status.success(),
+            "codesign --verify --deep --strict failed: {}",
+            String::from_utf8_lossy(&deep_verify.stderr)
+        );
+        fs::remove_dir_all(&project.root).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn extended_attributes_and_finder_info_are_stripped_from_frameworks_and_dylibs() {
+        let mut project = app("macos-framework-xattr");
+        let fw = build_sparkle_fixture(&project.root);
+        let c_lib = project.root.join("stub_lib.c");
+        let dylib = project.root.join("vendor/libextra.dylib");
+        compile_unsigned_mach_o(&c_lib, &dylib, &["-dynamiclib"]);
+
+        for target in [fw.join("Versions/B/Sparkle"), dylib.clone()] {
+            let status = Command::new("xattr")
+                .args(["-w", "com.apple.quarantine", "0081;00000000;Safari;"])
+                .arg(&target)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            let status = Command::new("xattr")
+                .args([
+                    "-wx",
+                    "com.apple.FinderInfo",
+                    "4142434400000000000000000000000000000000000000000000000000000000",
+                ])
+                .arg(&target)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            let before = Command::new("xattr").arg(&target).output().unwrap();
+            let before_names = String::from_utf8_lossy(&before.stdout);
+            assert!(
+                before_names.contains("com.apple.quarantine")
+                    && before_names.contains("com.apple.FinderInfo"),
+                "expected fixture xattrs on {}: {before_names}",
+                target.display()
+            );
+        }
+
+        project.macos.frameworks = vec![fw, dylib];
+        let app = built(&project);
+
+        for placed in [
+            app.join("Contents/Frameworks/Sparkle.framework/Versions/B/Sparkle"),
+            app.join("Contents/Frameworks/libextra.dylib"),
+        ] {
+            let attrs = Command::new("xattr").arg(&placed).output().unwrap();
+            let names = String::from_utf8_lossy(&attrs.stdout);
+            assert!(
+                !names.contains("com.apple.quarantine") && !names.contains("com.apple.FinderInfo"),
+                "unexpected xattrs remained on {}: {names}",
+                placed.display()
+            );
+        }
+        fs::remove_dir_all(&project.root).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn nested_framework_entitlements_are_preserved_when_resigning() {
+        let mut project = app("macos-framework-entitlements");
+        let fw = build_sparkle_fixture(&project.root);
+        let entitlements_path = project.root.join("jit.entitlements");
+        let mut entitlements = Dictionary::new();
+        entitlements.insert("com.apple.security.cs.allow-jit".into(), true.into());
+        Value::Dictionary(entitlements)
+            .to_file_xml(&entitlements_path)
+            .unwrap();
+
+        let downloader = fw.join("Versions/B/XPCServices/Downloader.xpc");
+        let pre_sign = Command::new("codesign")
+            .args(["--force", "--sign", "-", "--entitlements"])
+            .arg(&entitlements_path)
+            .arg(&downloader)
+            .status()
+            .unwrap();
+        assert!(pre_sign.success());
+
+        project.macos.frameworks = vec![fw];
+        let app = built(&project);
+
+        let placed_downloader =
+            app.join("Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices/Downloader.xpc");
+        let dumped = Command::new("codesign")
+            .args(["-d", "--entitlements", ":-"])
+            .arg(&placed_downloader)
+            .output()
+            .unwrap();
+        assert!(dumped.status.success());
+        let xml = String::from_utf8_lossy(&dumped.stdout);
+        assert!(
+            xml.contains("com.apple.security.cs.allow-jit"),
+            "expected preserved entitlement on Downloader.xpc, got: {xml}"
+        );
+        fs::remove_dir_all(&project.root).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_app_dynamically_linked_against_an_rpath_framework_launches_without_build_rs_rpath() {
+        let mut project = app("macos-framework-rpath-launch");
+        let fw = build_sparkle_fixture(&project.root);
+        fs::write(
+            project.root.join("build.rs"),
+            format!(
+                "fn main() {{\n    println!(\"cargo:rustc-link-search=framework={}\");\n    println!(\"cargo:rustc-link-lib=framework=Sparkle\");\n}}\n",
+                project.root.join("vendor").display()
+            ),
+        )
+        .unwrap();
+        fs::write(
+            project.root.join("src/main.rs"),
+            "unsafe extern \"C\" { fn waft_stub() -> i32; }\nfn main() { assert_eq!(unsafe { waft_stub() }, 42); }\n",
+        )
+        .unwrap();
+
+        project.macos.frameworks = vec![fw];
+        let app = built(&project);
+
+        let status = Command::new(app.join("Contents/MacOS").join(&project.bin))
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "linked app failed to launch against Contents/Frameworks: {status}"
+        );
+        fs::remove_dir_all(&project.root).unwrap();
     }
 }

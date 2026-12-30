@@ -81,7 +81,8 @@ A Flutter-shaped name on a different mechanism is a bug.
 
 - Do not commit unless asked.
 - Do not add a rule to this file or to the porting skill without asking.
-- Aim for a sensible design, not one that fits the existing code. When existing code would force an ugly design, don't follow it: raise it with the lead.
+- Start from the need, not the existing code: align with the lead when there is real design space, question implicit requirements before adding state, and fix a missing primitive in the right layer instead of working around it. When existing code would force an ugly design, don't follow it: raise it with the lead.
+- Before opening or merging a non-trivial PR, get an independent review in a fresh context (a different model when available). Judge the diff from first principles — how this should be built from the need alone, not just whether the patch fits the old code — looking for accidental complexity, misplaced abstractions, and real bugs. Weigh findings rather than patching blindly: if closing a rare edge case would complicate the design, ask the lead.
 - An API or mechanism agents use often should explain itself in its docs and shape; when an agent has to read Waft's source to use one, that is a bug to fix (in the docs or the API), and finding and fixing such issues is ongoing work.
 - Ask rather than invent when a special case appears. The rules may be wrong too.
 - Time matters. Run only the checks a change needs; raise a slow check or a long wait with the lead.
