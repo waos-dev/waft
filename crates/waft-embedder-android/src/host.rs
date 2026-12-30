@@ -287,12 +287,15 @@ impl<C: EmbedderClient> Host<C> {
         configuration: Configuration,
         restored: bool,
     ) {
-        let view = match self.views.get(id) {
-            Some(view) => view,
-            None => self.add_view(id, activity, configuration.clone()),
+        let (view, added) = match self.views.get(id) {
+            Some(view) => (view, false),
+            None => (self.add_view(id, activity, configuration.clone()), true),
         };
         view.attach(activity, configuration);
         crate::window_insets::hear(&self.application, activity, id);
+        if added && let Some(client) = &mut self.client {
+            client.view_added(id);
+        }
         if !restored && !activity.is_document() {
             crate::intents::read_launch_intent(activity);
         }
@@ -300,7 +303,7 @@ impl<C: EmbedderClient> Host<C> {
 
     /// The view numbered `id`, which `activity` arrived as, one of the app's from now on, without
     /// a window yet: what its activity's keyboard types and the insets Android applies to its
-    /// window are told as that view's. The client hears of it, once there is one.
+    /// window are told as that view's.
     fn add_view(
         &mut self,
         id: ViewId,
@@ -319,9 +322,6 @@ impl<C: EmbedderClient> Host<C> {
             },
         );
         self.views.add(Rc::clone(&view));
-        if let Some(client) = &mut self.client {
-            client.view_added(id);
-        }
         view
     }
 
