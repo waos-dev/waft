@@ -1,6 +1,8 @@
 package rs.waft;
 
 import android.content.Context;
+import android.graphics.Matrix;
+import android.graphics.RectF;
 import android.icu.text.BreakIterator;
 import android.os.Handler;
 import android.os.Looper;
@@ -15,6 +17,7 @@ import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.inputmethod.BaseInputConnection;
+import android.view.inputmethod.CursorAnchorInfo;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.ExtractedText;
 import android.view.inputmethod.ExtractedTextRequest;
@@ -36,6 +39,10 @@ import java.util.Objects;
  * key, through {@link #onEditingState} and {@link #onEditorAction}. Every change to the editable
  * is made inside {@link #beginEdit} and {@link #endEdit}, which tell both sides. This is the half
  * of Flutter's Android {@code TextInputPlugin} and {@code InputConnectionAdaptor} that is Java's.
+ *
+ * <p>Where the field, its caret and its composing text are, only the native code knows, and tells
+ * through {@link #setCursorAnchor}; a keyboard that places its candidates beside them, as one does
+ * while keys are typed on a physical keyboard, asks to be told ({@link #tellCursorAnchor}).
  *
  * <p>A key the app's native code leaves unhandled reaches this view while it has the focus: while a
  * field takes text, it types into it ({@link #type}), as Flutter's {@code handleKeyEvent} does for a
@@ -72,6 +79,10 @@ final class WaftTextInput extends View {
     private State known = State.NONE;
     /** The keyboard's request to hear the text as it changes, while it monitors it. */
     private ExtractedTextRequest extractMonitor;
+    /** Where the field is, as the native code last told; null until it did. */
+    private CursorAnchor cursorAnchor;
+    /** Whether the keyboard asked to hear where the caret is as that changes. */
+    private boolean monitorsCursor;
 
     WaftTextInput(Context context) {
         super(context);
@@ -117,6 +128,24 @@ final class WaftTextInput extends View {
         mainThread.post(() -> setState(state));
     }
 
+    /**
+     * Where the field is: {@code fieldToWindow} takes its coordinates to the window's pixels, as
+     * {@link Matrix#setValues} takes it, and {@code caret} and {@code composing} are the left, top,
+     * right and bottom, in the field's coordinates, of its caret and of its composing text, null
+     * where it has none in sight. Called from the native code's thread.
+     */
+    void setCursorAnchor(float[] fieldToWindow, float[] caret, float[] composing) {
+        CursorAnchor anchor =
+                fieldToWindow == null ? null : new CursorAnchor(fieldToWindow, caret, composing);
+        mainThread.post(
+                () -> {
+                    cursorAnchor = anchor;
+                    if (anchor != null && monitorsCursor) {
+                        tellCursorAnchor();
+                    }
+                });
+    }
+
     private void startField(Field started) {
         boolean newField = !started.equals(field);
         field = started;
@@ -134,6 +163,7 @@ final class WaftTextInput extends View {
 
     private void stopField() {
         field = null;
+        cursorAnchor = null;
         hideKeyboard();
         inputMethods.restartInput(this);
     }
@@ -215,6 +245,39 @@ final class WaftTextInput extends View {
         if (extractMonitor != null) {
             inputMethods.updateExtractedText(this, extractMonitor.token, extracted());
         }
+        if (monitorsCursor) {
+            tellCursorAnchor();
+        }
+    }
+
+    /**
+     * Tells the keyboard the selection, the composing text and where they are on the screen, as
+     * the native code last told.
+     */
+    private void tellCursorAnchor() {
+        if (field == null) {
+            return;
+        }
+        CursorAnchorInfo.Builder info = new CursorAnchorInfo.Builder();
+        info.setSelectionRange(
+                Selection.getSelectionStart(editable), Selection.getSelectionEnd(editable));
+        int composingStart = BaseInputConnection.getComposingSpanStart(editable);
+        int composingEnd = BaseInputConnection.getComposingSpanEnd(editable);
+        if (composingStart >= 0 && composingStart < composingEnd) {
+            info.setComposingText(
+                    composingStart, editable.subSequence(composingStart, composingEnd));
+        }
+        if (cursorAnchor != null) {
+            cursorAnchor.place(info, windowOnScreen(), composingStart, composingEnd);
+        }
+        inputMethods.updateCursorAnchorInfo(this, info.build());
+    }
+
+    /** Where the window's left and top edges are on the screen, in pixels. */
+    private int[] windowOnScreen() {
+        int[] origin = new int[2];
+        getRootView().getLocationOnScreen(origin);
+        return origin;
     }
 
     private ExtractedText extracted() {
@@ -234,6 +297,8 @@ final class WaftTextInput extends View {
 
     @Override
     public InputConnection onCreateInputConnection(EditorInfo info) {
+        // What the keyboard asked of the connection before is not asked of this one.
+        monitorsCursor = false;
         if (field == null) {
             return null;
         }
@@ -502,6 +567,75 @@ final class WaftTextInput extends View {
             extractMonitor = (flags & GET_EXTRACTED_TEXT_MONITOR) != 0 ? request : null;
             return extracted();
         }
+
+        @Override
+        public boolean requestCursorUpdates(int mode) {
+            monitorsCursor = (mode & CURSOR_UPDATE_MONITOR) != 0;
+            if ((mode & CURSOR_UPDATE_IMMEDIATE) != 0) {
+                // Once this has answered: before, the system drops what is the same as it last heard.
+                mainThread.post(WaftTextInput.this::tellCursorAnchor);
+            }
+            return true;
+        }
+
+        /**
+         * From Android 13, for a keyboard that wants some of it alone: it is told all this view
+         * knows, and refused where that is none of what it asks.
+         */
+        @Override
+        public boolean requestCursorUpdates(int mode, int filter) {
+            int known = CURSOR_UPDATE_FILTER_CHARACTER_BOUNDS | CURSOR_UPDATE_FILTER_INSERTION_MARKER;
+            return (filter == 0 || (filter & known) != 0) && requestCursorUpdates(mode);
+        }
+    }
+
+    /** Where the field is in the window, and its caret and its composing text in the field. */
+    private static final class CursorAnchor {
+        private final Matrix fieldToWindow = new Matrix();
+        private final RectF caret;
+        private final RectF composing;
+
+        CursorAnchor(float[] fieldToWindow, float[] caret, float[] composing) {
+            this.fieldToWindow.setValues(fieldToWindow);
+            this.caret = rect(caret);
+            this.composing = rect(composing);
+        }
+
+        private static RectF rect(float[] edges) {
+            return edges == null ? null : new RectF(edges[0], edges[1], edges[2], edges[3]);
+        }
+
+        /**
+         * Places the caret and the text composing from {@code composingStart} to {@code
+         * composingEnd}, if any does, in {@code info}, the window being at {@code windowOnScreen}.
+         * The framework tells one rect for the whole of the composing text, so that is each of its
+         * characters' bounds; and no baseline, so the caret's bottom is.
+         */
+        void place(
+                CursorAnchorInfo.Builder info,
+                int[] windowOnScreen,
+                int composingStart,
+                int composingEnd) {
+            Matrix fieldToScreen = new Matrix(fieldToWindow);
+            fieldToScreen.postTranslate(windowOnScreen[0], windowOnScreen[1]);
+            info.setMatrix(fieldToScreen);
+            int visible = CursorAnchorInfo.FLAG_HAS_VISIBLE_REGION;
+            if (caret != null) {
+                info.setInsertionMarkerLocation(
+                        caret.left, caret.top, caret.bottom, caret.bottom, visible);
+            }
+            if (composing != null && composingStart >= 0) {
+                for (int index = composingStart; index < composingEnd; index++) {
+                    info.addCharacterBounds(
+                            index,
+                            composing.left,
+                            composing.top,
+                            composing.right,
+                            composing.bottom,
+                            visible);
+                }
+            }
+        }
     }
 
     /** What the keyboard is told of a field: its {@link EditorInfo}'s part the app decides. */
@@ -560,17 +694,22 @@ final class WaftTextInput extends View {
                     BaseInputConnection.getComposingSpanEnd(editable));
         }
 
+        /** Whether the text and its composing region are {@code other}'s, wherever the selection. */
+        boolean hasTextOf(State other) {
+            return text.equals(other.text)
+                    && composingStart == other.composingStart
+                    && composingEnd == other.composingEnd;
+        }
+
         @Override
         public boolean equals(Object other) {
             if (!(other instanceof State)) {
                 return false;
             }
             State state = (State) other;
-            return text.equals(state.text)
+            return hasTextOf(state)
                     && selectionStart == state.selectionStart
-                    && selectionEnd == state.selectionEnd
-                    && composingStart == state.composingStart
-                    && composingEnd == state.composingEnd;
+                    && selectionEnd == state.selectionEnd;
         }
 
         @Override

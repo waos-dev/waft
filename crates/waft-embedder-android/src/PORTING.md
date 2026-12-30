@@ -66,6 +66,16 @@ Host implementation. Flutter analogue: the engine's Android embedder under
   Reason: platform — `start` is the attach, the show and the configuration update at once, so a new client is told by what changed.
   Affect: moving from one field to another with the same configuration and the same text keeps the keyboard's state, such as its shift.
 
+- Change: a keyboard that asks for them (`requestCursorUpdates`) is told where the caret and the composing text are on the screen, the composing text's one rect as each of its characters', and nothing of either once it is scrolled out of the field; Flutter's plugin answers with the selection and the composing text alone, without a place.
+  Reason: design — the framework already tells every host both rects and the field's transform, and `CursorAnchorInfo` takes them.
+  Affect: a keyboard that floats its candidates, as one does while a physical keyboard types, shows them beside the text being composed.
+
+## mouse_cursor.rs / view.rs → the Android embedder's `MouseCursorPlugin`
+
+- Change: the pointer's icon is set through `WaftActivity`, on its window's decor view, and again on each activity Android makes for the view.
+  Reason: platform — only a view gives the pointer an icon, and `NativeActivity` hands its native code none.
+  Affect: under the bare `NativeActivity` the pointer stays the arrow.
+
 ## chrome.rs / view.rs → the Android embedder's `PlatformPlugin`
 
 - Change: the system bars' style, and whether they hide, are the view's (`SystemBars::set_overlay_style`, `hide`, `show`, from `ViewHost::system_bars`), applied to its activity's window and again to each activity Android makes for the view, and the app's switcher description is what every view's task shows where its window has no title of its own; Flutter's plugin styles its one activity's window and applies its style again as the activity resumes.
@@ -189,6 +199,10 @@ Host implementation. Flutter analogue: the engine's Android embedder under
 - Change: the pressure range reported with every touch is zero to one, rather than the range the device declares.
   Reason: platform — the engine reads it from the `InputDevice`, which the native glue does not hand out; reaching it needs a JNI lookup per device.
   Affect: a force press on a digitizer whose pressure is not scaled zero to one crosses its thresholds at the wrong pressure. Ordinary taps, drags and flings are unaffected.
+
+- Change: a mouse whose hover ends with no button held is removed, where the engine drops `ACTION_HOVER_EXIT`.
+  Reason: design — the desktop hosts remove a mouse that leaves the window, and the framework hears of it no other way.
+  Affect: a `MouseRegion` hears its exit as the mouse leaves the window for another, where Flutter's keeps its hover.
 
 ## Deferred
 

@@ -32,7 +32,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ndk::configuration::{Configuration, UiModeNight};
-use ndk::event::{InputEvent, KeyAction, KeyEvent, Keycode, MotionEvent};
+use ndk::event::{InputEvent, KeyAction, KeyEvent, Keycode, MotionEvent, Source};
 use ndk::looper::ThreadLooper;
 use ndk::native_window::NativeWindow;
 use waft_embedder::{
@@ -267,6 +267,9 @@ impl<C: EmbedderClient> Host<C> {
             }
             ActivityEvent::InputQueueDestroyed(done) => {
                 self.input_queues.detach(view);
+                if let Some(view) = self.views.get(view) {
+                    view.clear_trackpad();
+                }
                 done.give();
             }
             ActivityEvent::Destroyed { finishing } => self.activity_destroyed(view, finishing),
@@ -358,6 +361,7 @@ impl<C: EmbedderClient> Host<C> {
         };
         view.window_arrived(window.clone());
         view.refresh_gesture_settings();
+        view.refresh_scroll_factors();
         self.sync_configuration(&view);
         self.sync_screen(&view);
         view.refresh_metrics(view.density(), self.screen_id());
@@ -419,6 +423,7 @@ impl<C: EmbedderClient> Host<C> {
         };
         view.set_configuration(configuration);
         view.refresh_gesture_settings();
+        view.refresh_scroll_factors();
         self.sync_configuration(&view);
         self.sync_screen(&view);
         self.sync_geometry(id);
@@ -600,8 +605,10 @@ impl<C: EmbedderClient> Host<C> {
         }
     }
 
-    /// The input the views received since the last read.
+    /// The input the views received since the last read. Any pending IME edits/actions are
+    /// flushed first so taps and keys see the text as the user left it.
     fn read_input(&mut self) {
+        self.hand_on_typing();
         // The queues are the loop's, and nothing the framework is handed an event in reaches them.
         let queues = std::mem::take(&mut self.input_queues);
         queues.read(|view, event| self.on_input(view, event));
@@ -611,12 +618,14 @@ impl<C: EmbedderClient> Host<C> {
     /// Takes one event of the input of the view numbered `view`, and answers whether it was
     /// handled. A key left unhandled goes on through the window's views, to the text input's when
     /// a field takes text (`text_input.rs`), and to the system's own handling, such as the volume
-    /// keys'.
+    /// keys'. A mouse's event always goes on so: Android resolves the pointer's icon
+    /// (`mouse_cursor.rs`) only from the mouse's events that reach the window's views, which do
+    /// nothing else with them.
     fn on_input(&mut self, view: ViewId, event: &InputEvent) -> bool {
         match event {
             InputEvent::MotionEvent(motion) => {
                 self.on_motion(view, motion);
-                true
+                !crate::input::is_from_mouse(motion)
             }
             InputEvent::KeyEvent(key) => self.on_key(view, key),
             _ => false,
@@ -624,7 +633,16 @@ impl<C: EmbedderClient> Host<C> {
     }
 
     fn on_motion(&mut self, view: ViewId, motion: &MotionEvent) {
-        let reports = crate::input::reports_of(motion, view);
+        let Some(view_handle) = self.views.get(view) else {
+            return;
+        };
+        let scroll_factors = view_handle.scroll_factors();
+        // As the engine compares it: a source that is a mouse's alone.
+        let from_mouse = motion.source() == Source::Mouse;
+        let reports: Vec<_> = crate::input::reports_of(motion, view, scroll_factors)
+            .into_iter()
+            .filter_map(|report| view_handle.take_trackpad_report(report, from_mouse))
+            .collect();
         if reports.is_empty() {
             return;
         }
@@ -642,7 +660,11 @@ impl<C: EmbedderClient> Host<C> {
     /// first, as Flutter's `KeyboardManager` hands it to its `KeyEmbedderResponder`; one the
     /// framework leaves goes on through the window's views, to the text input's when a field
     /// takes text (`text_input.rs`), as Flutter redispatches it to its view.
+    ///
+    /// What the keyboard typed before the key is handed on first, so that the framework acts on
+    /// the key with the text the user pressed it at.
     fn on_key(&mut self, view: ViewId, key: &KeyEvent) -> bool {
+        self.hand_on_typing();
         if key.key_code() == Keycode::Back {
             if key.action() == KeyAction::Up {
                 self.go_back(view);

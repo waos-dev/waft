@@ -35,9 +35,12 @@ use crate::application::Application;
 use crate::chrome::AppDescription;
 use crate::composition::SurfaceControlCompositor;
 use crate::gpu::Gpu;
+use crate::mouse_cursor::pointer_icon_type_of;
 use crate::picture::ViewPicture;
+use crate::scroll_factors::DEFAULT_SCROLL_FACTORS;
 use crate::task_window::TaskWindow;
 use crate::text_input::AndroidTextInput;
+use crate::trackpad::Trackpad;
 use crate::view_requests::Arrival;
 use crate::window_insets::WindowInsets;
 
@@ -66,6 +69,14 @@ pub(crate) struct AndroidView {
     /// Whether the gesture settings changed since the framework last heard of the metrics, which
     /// Flutter sends them with.
     gesture_settings_untold: Cell<bool>,
+    /// The physical pixels a notch of a mouse's wheel scrolls (`scroll_factors.rs`), read with the
+    /// gesture settings.
+    scroll_factors: Cell<[f64; 2]>,
+    /// Ongoing trackpad pans on this view's input queue (`trackpad.rs`).
+    trackpad: RefCell<Trackpad>,
+    /// The cursor the framework asked for last, told again to each activity attached; none until
+    /// it asks, and the pointer is the system's arrow till then.
+    cursor: Cell<Option<SystemMouseCursorKind>>,
     /// What a frame starts from.
     clear: valo::Color,
     /// The last picture the framework handed over, kept to present again on the window the
@@ -141,6 +152,9 @@ impl AndroidView {
             metrics: Cell::new(ViewMetrics::default()),
             gesture_settings: Cell::new(GestureSettings::default()),
             gesture_settings_untold: Cell::new(false),
+            scroll_factors: Cell::new(DEFAULT_SCROLL_FACTORS),
+            trackpad: RefCell::new(Trackpad::default()),
+            cursor: Cell::new(None),
             clear: valo::Color::WHITE,
             latest: RefCell::new(None),
             on_screen: Cell::new(false),
@@ -193,13 +207,15 @@ impl AndroidView {
 
     /// Android made `activity` for the view, with `configuration`: its keyboard types into the
     /// view from now on, its window's bars are styled ([`Self::set_configuration`]) and hidden if
-    /// the framework hid them, and its task shows what the window has.
+    /// the framework hid them, the pointer over it is the framework's, and its task shows what the
+    /// window has.
     pub(crate) fn attach(&self, activity: &Activity, configuration: Configuration) {
         self.activity.attach(activity);
         self.set_configuration(configuration);
         if self.bars_hidden.get().is_some() {
             self.show_or_hide_the_bars();
         }
+        self.show_the_cursor();
         if let Some(text_input) = &self.text_input {
             text_input.types_into(self.id);
         }
@@ -212,10 +228,14 @@ impl AndroidView {
     }
 
     /// The activity's configuration changed to `configuration`, which may have switched the
-    /// system between light and dark mode: the bars are styled again.
+    /// system between light and dark mode: the bars are styled again. Its density places the field
+    /// that takes text.
     pub(crate) fn set_configuration(&self, configuration: Configuration) {
         *self.configuration.borrow_mut() = configuration;
         self.style_the_bars();
+        if let Some(text_input) = &self.text_input {
+            text_input.set_device_pixel_ratio(self.density());
+        }
     }
 
     /// Styles the bars over the activity's window as the framework set last, or, until it sets a
@@ -236,6 +256,28 @@ impl AndroidView {
     fn show_or_hide_the_bars(&self) {
         if let Some(activity) = self.activity() {
             crate::chrome::show_or_hide_the_bars(&activity, self.bars_hidden.get());
+        }
+    }
+
+    /// Shows the pointer over the activity's window as the framework said last, if it did, through
+    /// Waft's activity (`WaftActivity.showPointerIcon`).
+    fn show_the_cursor(&self) {
+        let (Some(activity), Some(kind)) = (self.activity(), self.cursor.get()) else {
+            return;
+        };
+        let icon = pointer_icon_type_of(kind);
+        let shown = activity.with(|env, activity| {
+            env.call_method(
+                activity,
+                jni::jni_str!("showPointerIcon"),
+                jni::jni_sig!("(I)V"),
+                &[jni::objects::JValue::Int(icon)],
+            )
+            .map(drop)
+        });
+        if let Err(error) = shown {
+            activity.clear_exception();
+            crate::log::warn_to_log!("the pointer keeps its icon: {error}");
         }
     }
 
@@ -276,7 +318,22 @@ impl AndroidView {
     pub(crate) fn window_gone(&self) {
         self.picture.borrow_mut().window_gone();
         self.window.borrow_mut().take();
+        self.trackpad.borrow_mut().clear();
         self.on_screen.set(false);
+    }
+
+    /// Passes `report` through this view's trackpad pan recognizer.
+    pub(crate) fn take_trackpad_report(
+        &self,
+        report: waft_embedder::PointerReport,
+        from_mouse: bool,
+    ) -> Option<waft_embedder::PointerReport> {
+        self.trackpad.borrow_mut().take(report, from_mouse)
+    }
+
+    /// Clears ongoing trackpad pans when this view's input queue is detached.
+    pub(crate) fn clear_trackpad(&self) {
+        self.trackpad.borrow_mut().clear();
     }
 
     /// The window changed size: the picture follows it, and whatever it showed is gone.
@@ -356,6 +413,19 @@ impl AndroidView {
         }
     }
 
+    /// Reads again how far a notch of a mouse's wheel scrolls in the activity's window.
+    pub(crate) fn refresh_scroll_factors(&self) {
+        if let Some(activity) = self.activity() {
+            self.scroll_factors
+                .set(crate::scroll_factors::read_scroll_factors(&activity));
+        }
+    }
+
+    /// The physical pixels a notch of a mouse's wheel scrolls, across and down.
+    pub(crate) fn scroll_factors(&self) -> [f64; 2] {
+        self.scroll_factors.get()
+    }
+
     /// What the system says about the window now; no size while there is no window.
     fn geometry(&self, density: f64, screen: Option<ScreenId>) -> Geometry {
         let size = self.window.borrow().as_ref().map_or([0, 0], size_of);
@@ -429,10 +499,9 @@ impl View for AndroidView {
     }
 }
 
-/// The view is its own host, which takes text through the system's keyboards, styles the bars
-/// over its activity's window and brings its task forward for the focus; this embedder has no
-/// cursor, and asks the framework about Back on the spot (`EmbedderClient::pop_route`), so it needs
-/// no word in advance.
+/// The view is its own host, which takes text through the system's keyboards, styles the bars and
+/// the pointer over its activity's window and brings its task forward for the focus; it asks the
+/// framework about Back on the spot (`EmbedderClient::pop_route`), so it needs no word in advance.
 impl ViewHost for AndroidView {
     fn text_input(&self) -> Option<&dyn TextInputHost> {
         self.text_input
@@ -440,7 +509,12 @@ impl ViewHost for AndroidView {
             .map(|text_input| text_input as &dyn TextInputHost)
     }
 
-    fn activate_system_cursor(&self, _device: i64, _kind: SystemMouseCursorKind) {}
+    /// The one icon Android has for the pointers over a window, whichever `device` it is for.
+    fn activate_system_cursor(&self, _device: i64, kind: SystemMouseCursorKind) {
+        if self.cursor.replace(Some(kind)) != Some(kind) {
+            self.show_the_cursor();
+        }
+    }
 
     /// The focus is brought to the view by bringing its task forward
     /// (`ActivityManager.AppTask.moveToFront`), which Android allows while the app has a window in

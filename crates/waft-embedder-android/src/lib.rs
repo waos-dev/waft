@@ -50,6 +50,8 @@ mod chrome;
 mod clipboard;
 #[cfg(target_os = "android")]
 mod composition;
+#[cfg(any(target_os = "android", test))]
+mod cursor_anchor;
 #[cfg(target_os = "android")]
 mod display;
 #[cfg(target_os = "android")]
@@ -100,6 +102,8 @@ mod loop_waker;
 mod main_thread;
 #[cfg(any(target_os = "android", test))]
 mod media;
+#[cfg(any(target_os = "android", test))]
+mod mouse_cursor;
 #[cfg(target_os = "android")]
 mod native_activity;
 #[cfg(target_os = "android")]
@@ -127,6 +131,8 @@ mod runtime_permissions;
 #[cfg(any(target_os = "android", test))]
 mod saved_view;
 #[cfg(target_os = "android")]
+mod scroll_factors;
+#[cfg(target_os = "android")]
 mod settings;
 #[cfg(target_os = "android")]
 mod shortcuts;
@@ -144,6 +150,8 @@ mod task_window;
 mod text_input;
 #[cfg(any(target_os = "android", test))]
 mod this_process;
+#[cfg(any(target_os = "android", test))]
+mod trackpad;
 #[cfg(any(target_os = "android", test))]
 mod video_decoders;
 #[cfg(target_os = "android")]

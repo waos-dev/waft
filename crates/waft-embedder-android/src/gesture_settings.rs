@@ -30,25 +30,32 @@ fn scaled_touch_slop(
     env: &mut jni::Env<'_>,
     context: &jni::objects::JObject<'_>,
 ) -> jni::errors::Result<i32> {
-    use jni::objects::JValue;
-    use jni::{jni_sig, jni_str};
-
-    let configurations = env.find_class(jni_str!("android/view/ViewConfiguration"))?;
-    let configuration = env
-        .call_static_method(
-            &configurations,
-            jni_str!("get"),
-            jni_sig!("(Landroid/content/Context;)Landroid/view/ViewConfiguration;"),
-            &[JValue::Object(context)],
-        )?
-        .l()?;
+    let configuration = view_configuration(env, context)?;
     env.call_method(
         &configuration,
-        jni_str!("getScaledTouchSlop"),
-        jni_sig!("()I"),
+        jni::jni_str!("getScaledTouchSlop"),
+        jni::jni_sig!("()I"),
         &[],
     )?
     .i()
+}
+
+/// `ViewConfiguration.get(context)`.
+#[cfg(target_os = "android")]
+pub(crate) fn view_configuration<'local>(
+    env: &mut jni::Env<'local>,
+    context: &jni::objects::JObject<'_>,
+) -> jni::errors::Result<jni::objects::JObject<'local>> {
+    use jni::{jni_sig, jni_str};
+
+    let configurations = env.find_class(jni_str!("android/view/ViewConfiguration"))?;
+    env.call_static_method(
+        &configurations,
+        jni_str!("get"),
+        jni_sig!("(Landroid/content/Context;)Landroid/view/ViewConfiguration;"),
+        &[jni::objects::JValue::Object(context)],
+    )?
+    .l()
 }
 
 /// The settings of a view whose scaled touch slop is `scaled_touch_slop` pixels, as Flutter's

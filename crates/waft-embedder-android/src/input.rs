@@ -4,13 +4,31 @@
 
 use std::time::Duration;
 
-use ndk::event::{Axis, MotionAction, MotionEvent, Pointer, ToolType};
+use ndk::event::{Axis, MotionAction, MotionEvent, Pointer, Source, ToolType};
 use waft_embedder::{Contact, PointerDeviceKind, PointerReport, ReportedChange, ViewId};
 
-use crate::pointer::{buttons_of, device_id, kind_of_tool, scroll_delta, tool};
+use crate::pointer::{
+    buttons_of, device_id, kind_of_tool, leaves_as_hover_ends, scaled_scroll_delta, tool,
+};
 
-/// The reports one motion event makes, in the order the framework takes them.
-pub(crate) fn reports_of(event: &MotionEvent, view_id: ViewId) -> Vec<PointerReport> {
+/// Whether `event` is a mouse's, as `MotionEvent.isFromSource(InputDevice.SOURCE_MOUSE)`: a
+/// touchpad's and a drawing tablet's are too.
+pub(crate) fn is_from_mouse(event: &MotionEvent) -> bool {
+    let mouse = i32::from(Source::Mouse);
+    i32::from(event.source()) & mouse == mouse
+}
+
+/// The reports one motion event makes, in the order the framework takes them, a wheel's notch
+/// scrolling by `scroll_factors`.
+///
+/// A mouse's button pressed or released beside the first or the last arrives as a move with the
+/// buttons then held, so `ButtonPress` and `ButtonRelease`, which come with it, make none, as in
+/// the engine.
+pub(crate) fn reports_of(
+    event: &MotionEvent,
+    view_id: ViewId,
+    scroll_factors: [f64; 2],
+) -> Vec<PointerReport> {
     // The NDK reports event times in nanoseconds, on `System.nanoTime`'s scale, where
     // the Java API reports milliseconds. The framework's velocity tracker measures a
     // fling from these, so the unit decides whether a fling happens at all.
@@ -60,18 +78,31 @@ pub(crate) fn reports_of(event: &MotionEvent, view_id: ViewId) -> Vec<PointerRep
                 reports.push(report(&pointer, view_id, moved, time_stamp));
             }
         }
-        MotionAction::HoverMove => {
+        // Android tells a pointer's first hover in the window as its enter alone, where it came in.
+        MotionAction::HoverEnter | MotionAction::HoverMove => {
             let pointer = event.pointer_at_index(event.pointer_index());
             let hover = ReportedChange::Hover {
                 buttons: buttons(&pointer),
             };
             reports.push(report(&pointer, view_id, hover, time_stamp));
         }
+        MotionAction::HoverExit => {
+            let pointer = event.pointer_at_index(event.pointer_index());
+            if leaves_as_hover_ends(kind_of(&pointer), buttons(&pointer)) {
+                reports.push(report(
+                    &pointer,
+                    view_id,
+                    ReportedChange::Remove,
+                    time_stamp,
+                ));
+            }
+        }
         MotionAction::Scroll => {
             let pointer = event.pointer_at_index(event.pointer_index());
-            let delta = scroll_delta(
+            let delta = scaled_scroll_delta(
                 pointer.axis_value(Axis::Hscroll),
                 pointer.axis_value(Axis::Vscroll),
+                scroll_factors,
             );
             let scroll = ReportedChange::Scroll { delta };
             reports.push(report(&pointer, view_id, scroll, time_stamp));

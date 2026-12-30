@@ -24,7 +24,7 @@ const STYLUS_BUTTONS: i64 = 0xF;
 
 /// Pixels a wheel notch scrolls where the platform names no measure of its own, which is
 /// the engine's `DEFAULT_*_SCROLL_FACTOR`.
-const SCROLL_PIXELS_PER_NOTCH: f64 = 48.0;
+const DEFAULT_SCROLL_PIXELS_PER_NOTCH: f64 = 48.0;
 
 /// How many bits of a device number the tool type takes, so that one finger and one stylus
 /// reporting the same pointer id are two devices. The engine does the same.
@@ -60,12 +60,27 @@ pub fn buttons_of(button_state: i64, kind: PointerDeviceKind) -> i64 {
     }
 }
 
-/// A wheel's notches as physical pixels, in dart:ui's content-forward sign: Android reports
-/// a scroll away from the user as positive, where Flutter moves the content the other way.
+/// Whether a pointer of `kind` whose hover ends with `buttons` held leaves the window. A mouse that
+/// presses ends its hover too, with the button it presses held, and is still there. A pen ends its
+/// hover as it touches, and nothing tells that from its leaving, so it never answers so.
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn leaves_as_hover_ends(kind: PointerDeviceKind, buttons: i64) -> bool {
+    kind == PointerDeviceKind::Mouse && buttons == 0
+}
+
+/// A wheel's notches as physical pixels at the default 48 px per notch, in dart:ui's
+/// content-forward sign: Android reports a scroll away from the user as positive, where Flutter
+/// moves the content the other way.
 pub fn scroll_delta(horizontal: f32, vertical: f32) -> [f64; 2] {
+    scaled_scroll_delta(horizontal, vertical, [DEFAULT_SCROLL_PIXELS_PER_NOTCH; 2])
+}
+
+/// A wheel's notches as physical pixels, `factors` of them to a notch across and down, in
+/// dart:ui's content-forward sign.
+pub(crate) fn scaled_scroll_delta(horizontal: f32, vertical: f32, factors: [f64; 2]) -> [f64; 2] {
     [
-        -f64::from(horizontal) * SCROLL_PIXELS_PER_NOTCH,
-        -f64::from(vertical) * SCROLL_PIXELS_PER_NOTCH,
+        -f64::from(horizontal) * factors[0],
+        -f64::from(vertical) * factors[1],
     ]
 }
 
@@ -130,5 +145,26 @@ mod tests {
     fn a_wheel_scrolls_the_content_the_way_flutter_expects() {
         assert_eq!(scroll_delta(0.0, 1.0), [0.0, -48.0]);
         assert_eq!(scroll_delta(-1.0, 0.0), [48.0, 0.0]);
+    }
+
+    #[test]
+    fn a_scaled_wheel_uses_the_platforms_factors() {
+        assert_eq!(scaled_scroll_delta(0.0, 1.0, [48.0, 64.0]), [0.0, -64.0]);
+        assert_eq!(scaled_scroll_delta(-1.0, 0.0, [48.0, 64.0]), [48.0, 0.0]);
+    }
+
+    #[test]
+    fn a_mouse_leaves_as_its_hover_ends() {
+        assert!(leaves_as_hover_ends(PointerDeviceKind::Mouse, 0));
+    }
+
+    #[test]
+    fn a_mouse_whose_press_ends_its_hover_stays() {
+        assert!(!leaves_as_hover_ends(PointerDeviceKind::Mouse, 1));
+    }
+
+    #[test]
+    fn a_pen_which_may_be_touching_stays() {
+        assert!(!leaves_as_hover_ends(PointerDeviceKind::Stylus, 0));
     }
 }
