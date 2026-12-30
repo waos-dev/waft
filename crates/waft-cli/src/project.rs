@@ -129,6 +129,10 @@ pub struct MacosMetadata {
     /// Libraries of the app's workspace the bundle carries in `Contents/Frameworks`, built with
     /// the app.
     pub libraries: Vec<Library>,
+    /// Prebuilt `.framework`, `.xcframework`, or `.dylib` items carried in `Contents/Frameworks`,
+    /// relative to the package root, copied preserving symlinks and signed inside out with the
+    /// bundle.
+    pub frameworks: Vec<PathBuf>,
 }
 
 /// A binary target of a package of the app's workspace, which the macOS bundle carries.
@@ -367,6 +371,11 @@ impl Project {
             .info_plist
             .map(|info| existing_file(&root, info, "the macOS Info.plist"))
             .transpose()?;
+        macos.frameworks = macos
+            .frameworks
+            .into_iter()
+            .map(|framework| root.join(framework))
+            .collect();
         let mut ios = waft.ios;
         ios.icon = ios
             .icon
@@ -612,6 +621,7 @@ mod tests {
             "macos": {
                 "helpers": [{ "package": "waos-window", "bin": "waos-program-loader" }],
                 "libraries": [{ "package": "waos-window", "lib": "waos_window" }],
+                "frameworks": ["vendor/Sparkle.framework"],
             }
         }))
         .unwrap();
@@ -625,6 +635,10 @@ mod tests {
             (library.package.as_str(), library.lib.as_str()),
             ("waos-window", "waos_window")
         );
+        assert_eq!(
+            metadata.macos.frameworks,
+            vec![PathBuf::from("vendor/Sparkle.framework")]
+        );
     }
 
     #[test]
@@ -635,7 +649,11 @@ mod tests {
         assert!(metadata.identifier.is_none());
         assert!(metadata.resources.is_empty());
         assert!(metadata.ios.team.is_none());
-        assert!(metadata.macos.helpers.is_empty() && metadata.macos.libraries.is_empty());
+        assert!(
+            metadata.macos.helpers.is_empty()
+                && metadata.macos.libraries.is_empty()
+                && metadata.macos.frameworks.is_empty()
+        );
         assert!(metadata.android.dependencies.is_empty());
         assert!(metadata.android.release.is_none());
     }
