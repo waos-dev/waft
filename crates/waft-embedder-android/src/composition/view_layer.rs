@@ -63,12 +63,13 @@ use crate::gpu::Gpu;
 use crate::hardware_buffers::{AndroidHardwareBuffer, GrallocAllocator};
 use crate::layer_geometry;
 use crate::queue_family_handover;
+use crate::releases::OnReleased;
 use crate::renderer::Renderer;
 use crate::surface_control::SurfaceControl;
 use crate::view_drawing::{FrameDrawing, LazyRenderer};
 
+use super::buffers::Shown;
 use super::frames_in_flight::FramesInFlight;
-use super::releases::OnReleased;
 use super::window_surface::WindowSurface;
 use super::{SurfaceControlCompositor, SurfaceControlLayer, own_layers};
 
@@ -249,7 +250,12 @@ impl SurfaceControlViewLayer {
     fn show(&self, slices: &Slices, pixel_ratio: f64, drawn: Option<DrawnFrame>) -> bool {
         let Some(window) = &self.window else {
             if let Some(drawn) = drawn {
-                (drawn.released)();
+                let shown = drawn.into_shown();
+                if let Some(release) = shown.release {
+                    self.layer
+                        .transactions
+                        .release_after(shown.acquire_fence, release);
+                }
             }
             return false;
         };
@@ -274,19 +280,13 @@ impl SurfaceControlViewLayer {
                     pixel_ratio,
                 ) {
                     if let Some(drawn) = drawn {
-                        (drawn.released)();
+                        transaction.give_back(drawn.into_shown(), None);
                     }
                     return;
                 }
             }
             shown = match drawn {
-                Some(drawn) => layer.present_in(
-                    transaction,
-                    drawn.buffer,
-                    drawn.acquire_fence,
-                    children,
-                    drawn.released,
-                ),
+                Some(drawn) => layer.present_in(transaction, drawn.into_shown(), children),
                 None => {
                     layer.show_children_in(transaction, children);
                     true
@@ -303,6 +303,13 @@ struct DrawnFrame {
     buffer: AndroidHardwareBuffer,
     acquire_fence: Option<OwnedFd>,
     released: OnReleased,
+}
+
+impl DrawnFrame {
+    /// The frame as the layer shows it, all of it drawn anew.
+    fn into_shown(self) -> Shown {
+        Shown::presented(self.buffer, self.acquire_fence, Vec::new(), self.released)
+    }
 }
 
 /// The window the view's layer is placed in: the surface control made from it, and its own surface.

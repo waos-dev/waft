@@ -38,7 +38,7 @@ valo-codec-software = { version = "0.27.0", optional = true }
 # version wgpu-hal uses, so its device's handles are this crate's types.
 ash = { version = "0.38", default-features = false, features = ["std"] }
 jni = "0.22.4"
-# `poll` and `eventfd`, which wait for a buffer's release fence.
+# `poll`, which waits for a buffer's release fence.
 libc = "0.2"
 # The VM and the application, for the crates written for Android that look them up there, such as
 # cpal's audio.
@@ -53,6 +53,10 @@ ndk-sys = { version = "0.6", features = ["bitmap"] }
 
 [dev-dependencies]
 waft-embedder = { workspace = true, features = ["test-support"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+# `poll`, for the tests of the thread that waits on release fences, on any Unix.
+libc = "0.2"
 
 # The NDK's C APIs — `NativeActivity`'s callbacks, the choreographer, the native window, surface
 # controls, hardware buffers, JNI — and Vulkan's need `unsafe`, which the workspace forbids; here it

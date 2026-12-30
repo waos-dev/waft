@@ -21,9 +21,9 @@ use waft_embedder::{
     CameraOpenFuture, CameraOutputs, CameraStartFuture, Cameras, CaptureSession, CaptureState,
     CompositionLayer, Compositor, Cue, HardwareBuffer, HardwareBufferFormat, LayerPicture,
     MediaAsset, MediaAssetFuture, MediaAssets, MediaChangeFuture, MediaError, MediaMetadata,
-    MediaPlayer, MediaTrack, MovieOptions, Photo, PhotoFuture, Placement, PlayerError, PlayerState,
-    Players, RecordingFuture, SeekTolerance, Size, VideoFrame, VideoFrameReader, VideoFrameReaders,
-    VideoOutput,
+    MediaPlayer, MediaTrack, MovieOptions, Photo, PhotoFuture, PixelRect, Placement, PlayerError,
+    PlayerState, Players, PresentOptions, RecordingFuture, SeekTolerance, Size, VideoFrame,
+    VideoFrameReader, VideoFrameReaders, VideoOutput,
 };
 
 use crate::MockHardwareBuffer;
@@ -82,10 +82,12 @@ pub struct MockLayer {
     presents: AtomicUsize,
 }
 
-/// What a layer shows: its buffer, and the layers under it, each where it is placed.
+/// What a layer shows: its buffer, the layers under it, each where it is placed, and where
+/// the buffer differs from the one before it.
 type Shown = (
     Arc<dyn HardwareBuffer>,
     Vec<(Arc<dyn CompositionLayer>, Placement)>,
+    Vec<PixelRect>,
 );
 
 impl MockLayer {
@@ -110,7 +112,18 @@ impl MockLayer {
             .lock()
             .expect("never held across a panic")
             .as_ref()
-            .map(|(_, children)| children.clone())
+            .map(|(_, children, _)| children.clone())
+            .unwrap_or_default()
+    }
+
+    /// Where the picture the layer shows now differs from the one before it, as its present said;
+    /// none where all of it may, and before its first picture.
+    pub fn damage(&self) -> Vec<PixelRect> {
+        self.shown
+            .lock()
+            .expect("never held across a panic")
+            .as_ref()
+            .map(|(_, _, damage)| damage.clone())
             .unwrap_or_default()
     }
 
@@ -126,13 +139,19 @@ impl MockLayer {
 }
 
 impl CompositionLayer for MockLayer {
-    fn present(
+    fn present_with(
         &self,
         buffer: Arc<dyn HardwareBuffer>,
         children: Vec<(Arc<dyn CompositionLayer>, Placement)>,
+        options: PresentOptions,
         released: Box<dyn FnOnce() + Send + Sync>,
     ) {
-        *self.shown.lock().expect("never held across a panic") = Some((buffer, children));
+        if options.acquire_fence.is_some() {
+            released();
+            return;
+        }
+        *self.shown.lock().expect("never held across a panic") =
+            Some((buffer, children, options.damage));
         self.presents.fetch_add(1, Ordering::SeqCst);
         released();
     }
@@ -142,7 +161,7 @@ impl CompositionLayer for MockLayer {
             .lock()
             .expect("never held across a panic")
             .as_ref()
-            .map(|(buffer, _)| LayerPicture::Buffer(Arc::clone(buffer)))
+            .map(|(buffer, ..)| LayerPicture::Buffer(Arc::clone(buffer)))
     }
 }
 
@@ -1100,8 +1119,68 @@ mod tests {
         parent.present(buffer(200, 160), Vec::new(), release());
         assert_eq!(shown(&*parent), (200, 160));
         assert!(made[0].children().is_empty(), "what it shows now");
+        assert!(made[0].damage().is_empty(), "all of it may differ");
         assert_eq!(made[0].presents(), 2);
         assert_eq!(released.load(Ordering::SeqCst), 2, "each released at once");
         assert!(MockLayer::of(&*parent).is_some_and(|layer| std::ptr::eq(layer, &*made[0])));
+    }
+
+    #[test]
+    fn a_mock_layer_records_damage_from_present_with() {
+        let compositor = MockCompositor::new();
+        let layer = compositor.make_layer(true);
+        let damage = vec![PixelRect {
+            x: 10,
+            y: 20,
+            width: 30,
+            height: 40,
+        }];
+        let buffer = Arc::new(MockHardwareBuffer {
+            width: 200,
+            height: 160,
+            format: HardwareBufferFormat::Bgra8,
+            usage: waft_embedder::HardwareBufferUsage::GPU_SAMPLED,
+        });
+        layer.present_with(
+            buffer,
+            Vec::new(),
+            PresentOptions {
+                damage: damage.clone(),
+                ..PresentOptions::default()
+            },
+            Box::new(|| {}),
+        );
+        assert_eq!(MockLayer::of(&*layer).expect("mock layer").damage(), damage);
+    }
+
+    #[test]
+    fn a_mock_layer_rejects_a_foreign_acquire_fence() {
+        struct ForeignFence;
+        impl waft_embedder::AcquireFence for ForeignFence {}
+
+        let compositor = MockCompositor::new();
+        let layer = compositor.make_layer(true);
+        let released = Arc::new(AtomicUsize::new(0));
+        let bump = Arc::clone(&released);
+        let buffer = Arc::new(MockHardwareBuffer {
+            width: 400,
+            height: 300,
+            format: HardwareBufferFormat::Bgra8,
+            usage: waft_embedder::HardwareBufferUsage::GPU_SAMPLED,
+        });
+        layer.present_with(
+            buffer,
+            Vec::new(),
+            PresentOptions {
+                acquire_fence: Some(Box::new(ForeignFence)),
+                damage: Vec::new(),
+            },
+            Box::new(move || {
+                bump.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+        assert!(layer.current_picture().is_none());
+        assert_eq!(MockLayer::of(&*layer).expect("mock layer").presents(), 0);
+        assert_eq!(released.load(Ordering::SeqCst), 1);
     }
 }

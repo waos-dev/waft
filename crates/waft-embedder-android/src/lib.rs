@@ -22,12 +22,14 @@
 //! Elsewhere the crate still builds, with no host in it, so the workspace's tests cover
 //! the input tables on any machine.
 
-#![cfg_attr(target_os = "android", recursion_limit = "256")]
+#![cfg_attr(any(target_os = "android", test), recursion_limit = "256")]
 
 mod pointer;
 
 pub use pointer::{buttons_of, device_id, kind_of_tool, scroll_delta};
 
+#[cfg(target_os = "android")]
+mod acquire_fence;
 #[cfg(target_os = "android")]
 mod activity;
 #[cfg(target_os = "android")]
@@ -114,6 +116,8 @@ mod platform;
 mod queue_family_handover;
 #[cfg(target_os = "android")]
 mod refresh;
+#[cfg(any(target_os = "android", all(unix, test)))]
+mod releases;
 #[cfg(target_os = "android")]
 mod renderer;
 #[cfg(target_os = "android")]
@@ -130,6 +134,10 @@ mod shortcuts;
 mod surface;
 #[cfg(target_os = "android")]
 mod surface_control;
+#[cfg(any(target_os = "android", test))]
+mod surface_damage;
+#[cfg(any(target_os = "android", test))]
+mod surface_properties;
 #[cfg(target_os = "android")]
 mod task_window;
 #[cfg(target_os = "android")]
@@ -155,6 +163,8 @@ mod vulkan_imports;
 #[cfg(target_os = "android")]
 mod window_insets;
 
+#[cfg(target_os = "android")]
+pub use acquire_fence::AndroidAcquireFence;
 #[cfg(target_os = "android")]
 pub use app_thread::AndroidApp;
 #[cfg(target_os = "android")]

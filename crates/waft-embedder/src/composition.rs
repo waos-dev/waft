@@ -28,7 +28,7 @@
 use std::any::Any;
 use std::sync::Arc;
 
-use crate::{GpuId, HardwareBuffer, HardwareBufferFormat, Placement, VideoFrame};
+use crate::{GpuId, HardwareBuffer, HardwareBufferFormat, PixelRect, Placement, VideoFrame};
 
 /// The host's compositor, as an app reaches it.
 pub trait Compositor: Send + Sync {
@@ -111,10 +111,25 @@ pub trait CompositionLayer: Any + Send + Sync {
     /// one. Core Animation takes no fence, so a producer that draws the buffer on the GPU
     /// presents it once that work is scheduled (`waitUntilScheduled`), as Chromium does before
     /// it hands Core Animation a surface.
+    ///
+    /// The buffer's GPU work is done, and all of the buffer may differ from the one before it: a
+    /// producer that says otherwise calls [`present_with`](Self::present_with).
     fn present(
         &self,
         buffer: Arc<dyn HardwareBuffer>,
         children: Vec<(Arc<dyn CompositionLayer>, Placement)>,
+        released: Box<dyn FnOnce() + Send + Sync>,
+    ) {
+        self.present_with(buffer, children, PresentOptions::default(), released);
+    }
+
+    /// Shows `buffer` and `children` as [`present`](Self::present) does, with what `options` says
+    /// of the buffer: the fence of the GPU work still drawing it, and what of it changed.
+    fn present_with(
+        &self,
+        buffer: Arc<dyn HardwareBuffer>,
+        children: Vec<(Arc<dyn CompositionLayer>, Placement)>,
+        options: PresentOptions,
         released: Box<dyn FnOnce() + Send + Sync>,
     );
 
@@ -123,6 +138,29 @@ pub trait CompositionLayer: Any + Send + Sync {
     /// into that the host does not read, such as one an app shows on it itself.
     fn current_picture(&self) -> Option<LayerPicture>;
 }
+
+/// What a producer says of a buffer it presents ([`CompositionLayer::present_with`]). By default its
+/// GPU work is done, and all of it may have changed.
+#[derive(Default)]
+pub struct PresentOptions {
+    /// Signals once the GPU work drawing the buffer is done: the compositor waits on it before it
+    /// reads the buffer, and the producer does not wait. `None` for a buffer whose work is done. A
+    /// buffer with a fence of another host's is not shown, and goes back at once.
+    pub acquire_fence: Option<Box<dyn AcquireFence>>,
+    /// Where the buffer differs from the one presented to the layer before it, in the buffer's
+    /// pixels: the compositor may leave the rest of the display as it is, as Android's does told of
+    /// it (`ASurfaceTransaction_setDamageRegion`). Empty where all of it may differ. The buffer is
+    /// drawn whole all the same: a compositor that takes no damage, as Core Animation and
+    /// DirectComposition here, shows all of it, and any may.
+    pub damage: Vec<PixelRect>,
+}
+
+/// A fence of the system's, which the compositor waits on before it reads a buffer
+/// ([`PresentOptions::acquire_fence`]): Android's sync file, `waft-embedder-android`'s
+/// `AndroidAcquireFence`. A host whose compositor takes one has the type that holds it, which the
+/// host gets back by downcasting through `Any`; elsewhere there is none to give, and a producer
+/// presents a buffer as [`CompositionLayer::present`] says.
+pub trait AcquireFence: Any + Send + Sync {}
 
 /// What a composition layer shows now ([`CompositionLayer::current_picture`]), as raw memory or a
 /// lent frame, as the app holds either.

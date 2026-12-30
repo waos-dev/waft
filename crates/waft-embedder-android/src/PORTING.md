@@ -174,7 +174,7 @@ Host implementation. Flutter analogue: the engine's Android embedder under
   Reason: platform — the NDK places a surface control by an integer position, one scale and an axis-aligned crop alone.
   Affect: a turned layer shows upright over the box around it, and a rounded clip's corners show only as far as the picture above them covers.
 
-- Change: a replaced buffer goes back to its producer once the release fence the system hands over for it has signalled, waited on by a thread of the host's own; Impeller's swapchain takes its buffer back at `OnComplete` and imports the release fence as a semaphore its next draw into the buffer waits on.
+- Change: a buffer another replaced, or whose layer went, goes back to its producer once the release fence the system hands over for it has signalled, waited on by a thread of the host's own; Impeller's swapchain takes its buffer back at `OnComplete` and imports the release fence as a semaphore its next draw into the buffer waits on.
   Reason: platform — `OnComplete` arrives before the buffer is free, and a producer's buffer goes back to it through `CompositionLayer::present`'s `released`, which promises it free.
   Affect: a producer gets its buffer back about a refresh after the present that replaced it, and the view draws into a buffer only once the compositor is done with it, so its pool holds a buffer or so more than Impeller's would.
 

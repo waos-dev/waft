@@ -107,6 +107,12 @@ unsafe extern "C" {
         surface_control: *mut ASurfaceControl,
         crop: *const ARect,
     );
+    fn ASurfaceTransaction_setDamageRegion(
+        transaction: *mut ASurfaceTransaction,
+        surface_control: *mut ASurfaceControl,
+        rects: *const ARect,
+        count: u32,
+    );
     fn ASurfaceTransactionStats_getASurfaceControls(
         stats: *mut ASurfaceTransactionStats,
         out_surface_controls: *mut *mut *mut ASurfaceControl,
@@ -233,6 +239,27 @@ impl Transaction {
         unsafe { ASurfaceTransaction_setBuffer(self.raw, surface.raw, buffer.as_ptr(), fence) };
     }
 
+    /// Says that the buffer this transaction sets on `surface` differs from the one before it in
+    /// `region`, rectangles `[left, top, right, bottom]` in its pixels, or that all of it may where
+    /// `region` is empty. `surface` keeps the region until a transaction says another.
+    pub(crate) fn set_damage_region(&mut self, surface: &SurfaceControl, region: &[[i32; 4]]) {
+        // One empty rectangle is all of the buffer; none at all is nothing of it
+        // (`ASurfaceTransaction_setDamageRegion` in `surface_control.cpp`).
+        const ALL_OF_IT: &[[i32; 4]] = &[[0; 4]];
+        let region = if region.is_empty() { ALL_OF_IT } else { region };
+        let rects: Vec<ARect> = region.iter().copied().map(rect).collect();
+        // SAFETY: a live transaction and surface control; the rectangles live across the call,
+        // which copies them, and are as many as it is told.
+        unsafe {
+            ASurfaceTransaction_setDamageRegion(
+                self.raw,
+                surface.raw,
+                rects.as_ptr(),
+                rects.len() as u32,
+            );
+        }
+    }
+
     /// Shows no buffer on `surface`, which the system then hands over a release fence for as for one
     /// replaced. Before Android 14 SurfaceFlinger ignores it (`setClientStateLocked` in
     /// `SurfaceFlinger.cpp`), and lets go of the buffer only as `surface` is taken out of the tree
@@ -253,13 +280,7 @@ impl Transaction {
 
     /// Places `surface` in its parent as `geometry` says.
     pub(crate) fn set_geometry(&mut self, surface: &SurfaceControl, geometry: &Geometry) {
-        let [left, top, right, bottom] = geometry.crop;
-        let crop = ARect {
-            left,
-            top,
-            right,
-            bottom,
-        };
+        let crop = rect(geometry.crop);
         let [x, y] = geometry.position;
         // SAFETY: a live transaction and surface control; the crop lives across its call, and the
         // scale is positive, as the call asks.
@@ -303,6 +324,15 @@ impl Drop for Transaction {
     fn drop(&mut self) {
         // SAFETY: the transaction this owns.
         unsafe { ASurfaceTransaction_delete(self.raw) };
+    }
+}
+
+fn rect([left, top, right, bottom]: [i32; 4]) -> ARect {
+    ARect {
+        left,
+        top,
+        right,
+        bottom,
     }
 }
 
