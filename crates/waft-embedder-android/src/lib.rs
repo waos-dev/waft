@@ -85,6 +85,8 @@ mod key_embedder_responder;
 #[cfg(any(target_os = "android", test))]
 mod keyboard_map;
 #[cfg(any(target_os = "android", test))]
+mod layer_geometry;
+#[cfg(any(target_os = "android", test))]
 mod lifecycle;
 #[cfg(target_os = "android")]
 mod local_time;
@@ -113,6 +115,8 @@ mod queue_family_handover;
 #[cfg(target_os = "android")]
 mod refresh;
 #[cfg(target_os = "android")]
+mod renderer;
+#[cfg(target_os = "android")]
 mod restorable_windows;
 #[cfg(target_os = "android")]
 mod runtime_permissions;
@@ -136,6 +140,8 @@ mod this_process;
 mod video_decoders;
 #[cfg(target_os = "android")]
 mod view;
+#[cfg(any(target_os = "android", test))]
+mod view_drawing;
 #[cfg(target_os = "android")]
 mod view_requests;
 #[cfg(target_os = "android")]

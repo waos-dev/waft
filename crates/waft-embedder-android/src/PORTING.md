@@ -166,6 +166,10 @@ Host implementation. Flutter analogue: the engine's Android embedder under
   Reason: platform — a swapchain cannot join the transaction its layers are placed in, so a moved layer would land a frame off its hole; only a device that imports hardware buffers can draw buffers the compositor shows.
   Affect: a composition layer moves with the framework's picture in the same frame on Vulkan; on an emulator or a phone with no Vulkan the app shows no composition layers.
 
+- Change: a frame that paints nothing besides its composition layers is not drawn where a surface control shows each of them exactly, opaque and cut to a rectangle of whole pixels; the view's buffer pool is dropped at once (up to two in-flight buffers may remain until GPU work completes or the grace period ends), and its renderer is dropped once five seconds pass with no frame drawn.
+  Reason: platform — SurfaceFlinger shows the composition layers by itself over the window's own surface, and a clear buffer above them would cost the display a blended plane and the app a buffer and multisample scratch of the window's size.
+  Affect: a view that only shows composition layers, such as a full-window video, draws nothing and, until it paints, creates no renderer and holds no UI buffer beyond the window's own input backing; the first frame painted after the five seconds takes longer, as the renderer is made again.
+
 - Change: a composition layer is placed by its box, its scale and the bounds of the clips above it (`setPosition`, `setScale`, `setCrop`), with no rotation, shear, rounded or path clip.
   Reason: platform — the NDK places a surface control by an integer position, one scale and an axis-aligned crop alone.
   Affect: a turned layer shows upright over the box around it, and a rounded clip's corners show only as far as the picture above them covers.

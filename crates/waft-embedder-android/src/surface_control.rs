@@ -21,6 +21,7 @@ use ndk::native_window::NativeWindow;
 use ndk_sys::{AHardwareBuffer, ANativeWindow, ARect};
 
 use crate::buffer_transform::BufferTransform;
+use crate::layer_geometry::Geometry;
 
 #[repr(C)]
 struct ASurfaceControl {
@@ -180,16 +181,6 @@ impl Drop for SurfaceControl {
     }
 }
 
-/// Where a surface control lies in its parent: its own pixels in `crop`, scaled by `scale` about
-/// its origin, the origin at `position`, in the parent's pixels.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Geometry {
-    pub(crate) position: [i32; 2],
-    pub(crate) scale: f32,
-    /// `[left, top, right, bottom]`, in the surface control's own pixels.
-    pub(crate) crop: [i32; 4],
-}
-
 /// One transaction: what it changes, applied atomically when it is, and what it runs once its
 /// frame is on screen.
 pub(crate) struct Transaction {
@@ -240,6 +231,17 @@ impl Transaction {
         // reference on; the fence is a descriptor handed over, which the system closes, as the
         // header says.
         unsafe { ASurfaceTransaction_setBuffer(self.raw, surface.raw, buffer.as_ptr(), fence) };
+    }
+
+    /// Shows no buffer on `surface`, which the system then hands over a release fence for as for one
+    /// replaced. Before Android 14 SurfaceFlinger ignores it (`setClientStateLocked` in
+    /// `SurfaceFlinger.cpp`), and lets go of the buffer only as `surface` is taken out of the tree
+    /// and released, so a caller does that too.
+    pub(crate) fn clear_buffer(&mut self, surface: &SurfaceControl) {
+        // SAFETY: a live transaction and surface control. The header marks the buffer as never
+        // null, but the call passes it on unread, and Chromium's `GLSurfaceEGLSurfaceControl`
+        // clears a surface's buffer so.
+        unsafe { ASurfaceTransaction_setBuffer(self.raw, surface.raw, ptr::null_mut(), NO_FENCE) };
     }
 
     /// Whether SurfaceFlinger may take `surface`'s buffer as covering what lies beneath it.

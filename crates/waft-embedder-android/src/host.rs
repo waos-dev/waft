@@ -210,18 +210,21 @@ impl<C: EmbedderClient> Host<C> {
         }
     }
 
-    /// How long the loop may wait: no longer than the framework's earliest timer and the
-    /// expiry of the app's copy on the clipboard, and not at all while it has work of its own.
+    /// How long the loop may wait: no longer than the framework's earliest timer, the expiry of the
+    /// app's copy on the clipboard and that of a view's renderer, and not at all while it has work
+    /// of its own.
     fn timeout(&self) -> Option<Duration> {
         if self.refreshed.get().is_some() || self.platform.wakes.wake_now_requested() {
             return Some(Duration::ZERO);
         }
-        let timer = self.platform.wakes.timer_wakeup();
-        let expiry = self.platform.clipboard.expiry();
-        let due = match (timer, expiry) {
-            (Some(timer), Some(expiry)) => Some(timer.min(expiry)),
-            (timer, expiry) => timer.or(expiry),
-        };
+        let due = [
+            self.platform.wakes.timer_wakeup(),
+            self.platform.clipboard.expiry(),
+            self.views.renderer_expiry(),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
         due.map(|due| due.saturating_duration_since(Instant::now()))
     }
 
@@ -353,7 +356,7 @@ impl<C: EmbedderClient> Host<C> {
         let Some(view) = self.views.get(id) else {
             return;
         };
-        view.window_arrived(&self.gpu, window.clone());
+        view.window_arrived(window.clone());
         view.refresh_gesture_settings();
         self.sync_configuration(&view);
         self.sync_screen(&view);
@@ -692,7 +695,8 @@ impl<C: EmbedderClient> Host<C> {
     /// What the framework is waiting for: what the intents that reached the app ask of it, what the
     /// keyboard typed, the clipboard's change once the host cleared a copy of the app's whose time
     /// came, a wake, when one was asked for or its timer wakeup has arrived, and a frame at the
-    /// display's refresh.
+    /// display's refresh; then the renderers no frame has needed for a while are dropped, after the
+    /// frame, which may need one.
     fn serve_requests(&mut self) {
         self.hand_on_failed_requests();
         self.remove_views_of_removed_tasks();
@@ -710,6 +714,7 @@ impl<C: EmbedderClient> Host<C> {
             client.wake(elapsed);
         }
         self.pace();
+        self.views.drop_expired_renderers(Instant::now());
     }
 
     /// Tells the client of the requests for views that got none.

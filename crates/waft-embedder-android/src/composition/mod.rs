@@ -1,15 +1,17 @@
 //! Composition layers as SurfaceFlinger's surface controls beneath the view's picture.
 //!
 //! A composition layer is two surface controls. Its container is the layer placed in its parent:
-//! moved, scaled and cropped by its placement (`layer_geometry`), which crops its children with
-//! it, and holding, as siblings, its children's containers (z 0 to n − 1) and on top its buffer's
+//! moved, scaled and cropped by its placement (`layer_geometry`), which crops its children with it,
+//! and holding, as siblings, its children's containers (z 0 to n − 1) and on top its buffer's
 //! surface control (z n), whose buffer is the `AHardwareBuffer` its producer presented last. Child
 //! beneath buffer is among siblings, the one order the NDK documents (`setZOrder`). A layer is a
-//! record of the host's first: a surface control needs a parent, so its two are made at its first
-//! placement, under the placer, and reparented after, to another parent or to none, which takes it
-//! off screen. The view's own picture is such a layer (`view_layer`), placed filling the window's
-//! surface control, its children the composition layers the view's scene places, so the picture
-//! and the layers beneath it land in one transaction, as Waft's contract asks and as Chromium's
+//! record of the host's first: a surface control needs a parent, so its container is made at its
+//! first placement, under the placer, and reparented after, to another parent or to none, which
+//! takes it off screen. Its buffer's is there only while the layer shows a buffer, and leaves the
+//! tree with it: one that shows its children alone has nothing of its own for the display to blend
+//! over them. The view's own picture is such a layer (`view_layer`), placed filling the window's
+//! surface control, its children the composition layers the view's scene places, so the picture and
+//! the layers beneath it land in one transaction, as Waft's contract asks and as Chromium's
 //! `SurfaceControl` output does. Every length is in physical pixels from the top-left, as a
 //! placement's are. The experiment `experiments/2026-11-11-android-surface-control` settled the
 //! choices here.
@@ -21,15 +23,13 @@
 //! which answers it as a frame in RGBA (`SystemPicture`), since the buffers it shows are in the
 //! camera's own format.
 //!
-//! The module holds the compositor and the composition layer; `layer_geometry` where a placement
-//! puts a layer's container, and a system's frame in it, `buffers` what a layer was presented and
-//! when each goes back,
-//! `transaction` one frame of the tree and the buffers it replaces, `releases` the thread that
-//! waits on release fences, `view_layer` the view's own picture, `frames_in_flight` how far the
-//! view's frames run ahead of the GPU, and `window_surface` the window's own surface beneath it,
-//! whose buffer Android sizes the window's input by. A producer's buffer is presented with no
-//! acquire fence, its GPU work done, as Waft's contract asks; the view's own carries its frame's
-//! fence (`frame_fence`).
+//! The module holds the compositor and the composition layer; `buffers` what a layer was presented
+//! and when each goes back, `transaction` one frame of the tree and the buffers it replaces,
+//! `releases` the thread that waits on release fences, `view_layer` the view's own picture,
+//! `frames_in_flight` how far the view's frames run ahead of the GPU, and `window_surface` the
+//! window's own surface beneath it, whose buffer Android sizes the window's input by. A producer's
+//! buffer is presented with no acquire fence, its GPU work done, as Waft's contract asks; the
+//! view's own carries its frame's fence (`frame_fence`).
 //!
 //! Every present, placement and letting go is built and applied as one transaction under the
 //! compositor's lock, from any thread: a producer presents from its own, a view from the loop's.
@@ -41,7 +41,6 @@
 
 mod buffers;
 mod frames_in_flight;
-mod layer_geometry;
 mod releases;
 mod transaction;
 mod view_layer;
@@ -58,7 +57,8 @@ use waft_embedder::{
 
 use crate::buffer_transform::BufferTransform;
 use crate::hardware_buffers::{AndroidHardwareBuffer, PrivatePicture};
-use crate::surface_control::{Geometry, SurfaceControl, Transaction};
+use crate::layer_geometry::{self, Geometry};
+use crate::surface_control::{SurfaceControl, Transaction};
 
 use buffers::{PresentedBuffers, Shown, ShownBuffer};
 use releases::{Release, Releases};
@@ -149,7 +149,7 @@ pub(crate) struct SurfaceControlLayer {
 
 /// What a layer shows and where.
 struct LayerState {
-    /// Its surface controls, made at its first placement.
+    /// Its surface controls, its container's made at its first placement.
     surfaces: Option<LayerSurfaces>,
     buffers: PresentedBuffers,
     /// The children its last present showed, bottom-most first.
@@ -165,11 +165,11 @@ struct LayerState {
 }
 
 /// A layer's surface controls: the container its placement moves, and its buffer's on top of its
-/// children in it; and the number of the surface control the container lies in, none once its
-/// placer let it go, which took it out of its parent.
+/// children in it, while it shows a buffer; and the number of the surface control the container
+/// lies in, none once its placer let it go, which took it out of its parent.
 struct LayerSurfaces {
     container: Arc<SurfaceControl>,
-    buffer: Arc<SurfaceControl>,
+    buffer: Option<Arc<SurfaceControl>>,
     parent: Option<u64>,
 }
 
@@ -253,13 +253,13 @@ impl SurfaceControlLayer {
         geometry: Option<Geometry>,
         box_size: [f64; 2],
         pixel_ratio: f64,
-    ) {
+    ) -> bool {
         let mut state = self.state();
         let Some(new) = state.surfaces_in(parent, transaction) else {
-            return;
+            return false;
         };
         let Some(surfaces) = &state.surfaces else {
-            return;
+            return false;
         };
         let container = Arc::clone(&surfaces.container);
         let tx = &mut transaction.transaction;
@@ -271,13 +271,20 @@ impl SurfaceControlLayer {
         if new || state.pixel_ratio != Some(pixel_ratio) || state.box_size != Some(box_size) {
             state.pixel_ratio = Some(pixel_ratio);
             state.box_size = Some(box_size);
-            state.lay_out(transaction, self.opaque);
+            if !state.lay_out(transaction, self.opaque, false) {
+                // Leave cached dimensions unset so the next frame retries laying out the layer.
+                state.pixel_ratio = None;
+                state.box_size = None;
+                return false;
+            }
         }
+        true
     }
 
     /// Shows `buffer`, once `acquire_fence` signals where there is one, and places `children`
     /// beneath it in `transaction`, letting go of the children no longer named; the buffer it
-    /// replaces goes back to its producer once the compositor is done with it.
+    /// replaces goes back to its producer once the compositor is done with it. Answers whether
+    /// `buffer` was placed on a surface control.
     fn present_in(
         &self,
         transaction: &mut LayerTransaction,
@@ -285,7 +292,7 @@ impl SurfaceControlLayer {
         acquire_fence: Option<OwnedFd>,
         children: Vec<(Arc<SurfaceControlLayer>, Placement)>,
         released: OnReleased,
-    ) {
+    ) -> bool {
         let release = Release::new(buffer.clone(), released);
         let mut state = self.state();
         state.system_picture = None;
@@ -293,18 +300,30 @@ impl SurfaceControlLayer {
             state
                 .buffers
                 .present(ShownBuffer::Presented(buffer), acquire_fence, None, release);
-        let previous_children = std::mem::replace(
-            &mut state.children,
+        state.hold(
             adopted_by(children, Placer::Layer(self.number)),
+            transaction,
         );
-        for (gone, _) in previous_children
-            .iter()
-            .filter(|(old, _)| !state.names(old))
-        {
-            gone.let_go(transaction);
-        }
-        transaction.keep(previous_children.into_iter().map(|(layer, _)| layer));
-        state.show_in_place_of(transaction, replaced, self.opaque);
+        state.show_in_place_of(transaction, replaced, self.opaque, false)
+    }
+
+    /// Shows `children` alone in `transaction`, letting go of the children no longer named, with
+    /// nothing above them: the buffer's surface control is detached from the tree so the display
+    /// has no extra plane to blend, and the buffer it showed goes back to its producer once the
+    /// compositor is done with it.
+    fn show_children_in(
+        &self,
+        transaction: &mut LayerTransaction,
+        children: Vec<(Arc<SurfaceControlLayer>, Placement)>,
+    ) {
+        let mut state = self.state();
+        state.system_picture = None;
+        let withdrawn = state.buffers.withdraw();
+        state.hold(
+            adopted_by(children, Placer::Layer(self.number)),
+            transaction,
+        );
+        state.show_in_place_of(transaction, withdrawn, self.opaque, true);
     }
 
     /// Shows `frame` of `picture`, a picture the system draws onto the layer, in place of what
@@ -327,7 +346,7 @@ impl SurfaceControlLayer {
                 Some(frame.transform),
                 release,
             );
-            state.show_in_place_of(transaction, replaced, self.opaque);
+            state.show_in_place_of(transaction, replaced, self.opaque, false);
         });
     }
 
@@ -345,7 +364,9 @@ impl SurfaceControlLayer {
             }
             state.system_picture = None;
             let withdrawn = state.buffers.withdraw();
-            state.show_in_place_of(transaction, withdrawn, self.opaque);
+            // Keep the buffer control attached and hidden rather than clearing/detaching it so
+            // Android 12/13 camera streams do not lose release synchronization.
+            state.show_in_place_of(transaction, withdrawn, self.opaque, false);
         });
     }
 
@@ -366,34 +387,46 @@ impl SurfaceControlLayer {
 }
 
 impl LayerState {
-    /// Shows what is on screen now in place of `replaced`, which goes back to its producer once the
-    /// compositor is done with it, at once where it was never set, in `transaction`.
+    /// Holds `children`, the layer's own to place, in place of those it held, and lets go of the
+    /// ones no longer named in `transaction`.
+    fn hold(
+        &mut self,
+        children: Vec<(Arc<SurfaceControlLayer>, Placement)>,
+        transaction: &mut LayerTransaction,
+    ) {
+        let previous = std::mem::replace(&mut self.children, children);
+        for (gone, _) in previous.iter().filter(|(old, _)| !self.names(old)) {
+            gone.let_go(transaction);
+        }
+        transaction.keep(previous.into_iter().map(|(layer, _)| layer));
+    }
+
+    /// Shows what is on screen now, a buffer or none, in place of `replaced`, which goes back to
+    /// its producer once the compositor is done with it, at once where it was never set, in
+    /// `transaction`.
     fn show_in_place_of(
         &mut self,
         transaction: &mut LayerTransaction,
         replaced: Option<Shown>,
         opaque: bool,
-    ) {
-        let Some(surfaces) = &self.surfaces else {
-            if let Some(replaced) = replaced {
-                transaction.release_unshown(replaced.release);
+        detach_when_empty: bool,
+    ) -> bool {
+        let buffer_surface = self
+            .surfaces
+            .as_ref()
+            .and_then(|surfaces| surfaces.buffer.as_ref());
+        if let Some(replaced) = replaced {
+            match buffer_surface {
+                Some(surface) if replaced.set => transaction.replaces(surface, replaced.release),
+                _ => transaction.release_unshown(replaced.release),
             }
-            return;
-        };
-        let buffer_surface = Arc::clone(&surfaces.buffer);
-        match replaced {
-            Some(replaced) if replaced.set => {
-                transaction.replaces(&buffer_surface, replaced.release)
-            }
-            Some(replaced) => transaction.release_unshown(replaced.release),
-            None => {}
         }
-        self.lay_out(transaction, opaque);
+        self.lay_out(transaction, opaque, detach_when_empty)
     }
 
-    /// Makes the layer's surface controls under `parent` if it has none, or moves its container
-    /// into `parent` if it lies elsewhere or nowhere, as one let go and placed again does, and
-    /// answers whether they are new; `None` where the system made none.
+    /// Makes the layer's container under `parent` if it has none, or moves it into `parent` if it
+    /// lies elsewhere or nowhere, as one let go and placed again does, and answers whether it is
+    /// new; `None` where the system made none.
     fn surfaces_in(
         &mut self,
         parent: &SurfaceControl,
@@ -409,10 +442,9 @@ impl LayerState {
             return Some(false);
         }
         let container = SurfaceControl::under(parent, c"waft composition layer")?;
-        let buffer = SurfaceControl::under(&container, c"waft composition layer's buffer")?;
         self.surfaces = Some(LayerSurfaces {
             container: Arc::new(container),
-            buffer: Arc::new(buffer),
+            buffer: None,
             parent: Some(parent.number()),
         });
         Some(true)
@@ -425,44 +457,84 @@ impl LayerState {
             .any(|(child, _)| Arc::ptr_eq(child, layer))
     }
 
-    /// Sets the buffer on screen where no transaction has, and lays the children out beneath it
-    /// in the container, once the layer has been placed; the buffer is shown opaque while the
-    /// layer is opaque and has no children, which would never show beneath it.
-    fn lay_out(&mut self, transaction: &mut LayerTransaction, opaque: bool) {
+    /// Lays the children out in the container, and the buffer on screen above them, once the layer
+    /// has been placed.
+    fn lay_out(
+        &mut self,
+        transaction: &mut LayerTransaction,
+        opaque: bool,
+        detach_when_empty: bool,
+    ) -> bool {
         let (Some(surfaces), Some(pixel_ratio)) = (&self.surfaces, self.pixel_ratio) else {
-            return;
+            return true;
         };
-        let (container, buffer_surface) = (
-            Arc::clone(&surfaces.container),
-            Arc::clone(&surfaces.buffer),
-        );
+        let container = Arc::clone(&surfaces.container);
+        let mut all_shown = true;
+        for ((child, placement), z) in self.children.iter().zip(0..) {
+            let geometry = layer_geometry::of(placement, pixel_ratio);
+            let box_size = layer_geometry::box_size(placement, pixel_ratio);
+            all_shown &= child.show_in(transaction, &container, z, geometry, box_size, pixel_ratio);
+        }
+        if self.buffers.on_screen().is_none() {
+            if let Some(surfaces) = self.surfaces.as_mut() {
+                if detach_when_empty {
+                    if let Some(emptied) = surfaces.buffer.take() {
+                        transaction.transaction.clear_buffer(&emptied);
+                        transaction.transaction.reparent(&emptied, None);
+                    }
+                } else if let Some(buffer_surface) = &surfaces.buffer {
+                    transaction.transaction.set_visible(buffer_surface, false);
+                }
+            }
+            return all_shown;
+        }
+        let Some(buffer_surface) = self.buffer_surface() else {
+            return false;
+        };
+        self.lay_out_buffer(transaction, &buffer_surface, opaque);
+        all_shown
+    }
+
+    /// The surface control the buffer on screen is shown on, made in the container where there is
+    /// none. `None` where the system made none.
+    fn buffer_surface(&mut self) -> Option<Arc<SurfaceControl>> {
+        let surfaces = self.surfaces.as_mut()?;
+        if surfaces.buffer.is_none() {
+            let made =
+                SurfaceControl::under(&surfaces.container, c"waft composition layer's buffer");
+            surfaces.buffer = made.map(Arc::new);
+        }
+        surfaces.buffer.clone()
+    }
+
+    /// Sets the buffer on screen on `buffer_surface` where no transaction has, above the children;
+    /// it is shown opaque while the layer is opaque and has no children, which would never show
+    /// beneath it.
+    fn lay_out_buffer(
+        &mut self,
+        transaction: &mut LayerTransaction,
+        buffer_surface: &SurfaceControl,
+        opaque: bool,
+    ) {
         if let Some(unset) = self.buffers.unset() {
             let acquire_fence = unset.acquire_fence.take();
             transaction.transaction.set_buffer(
-                &buffer_surface,
+                buffer_surface,
                 unset.buffer.buffer(),
                 acquire_fence,
             );
             unset.set = true;
         }
-        for ((child, placement), z) in self.children.iter().zip(0..) {
-            let geometry = layer_geometry::of(placement, pixel_ratio);
-            let box_size = layer_geometry::box_size(placement, pixel_ratio);
-            child.show_in(transaction, &container, z, geometry, box_size, pixel_ratio);
-        }
         let tx = &mut transaction.transaction;
-        tx.set_z_order(&buffer_surface, self.children.len() as i32);
-        tx.set_opaque(&buffer_surface, opaque && self.children.is_empty());
-        self.place_buffer(transaction, &buffer_surface);
+        tx.set_z_order(buffer_surface, self.children.len() as i32);
+        tx.set_opaque(buffer_surface, opaque && self.children.is_empty());
+        self.place_buffer(transaction, buffer_surface);
     }
 
     /// Places the buffer on screen on its surface control: a producer's as it is, filling the
-    /// layer, and a system's frame turned and fitted in the layer's box; the surface control is
-    /// hidden while nothing is on screen.
+    /// layer, and a system's frame turned and fitted in the layer's box.
     fn place_buffer(&self, transaction: &mut LayerTransaction, buffer_surface: &SurfaceControl) {
-        let tx = &mut transaction.transaction;
         let Some(shown) = self.buffers.on_screen() else {
-            tx.set_visible(buffer_surface, false);
             return;
         };
         let size = shown.buffer.size();
@@ -472,6 +544,7 @@ impl LayerState {
             }
             _ => (BufferTransform::IDENTITY, layer_geometry::unfitted(size)),
         };
+        let tx = &mut transaction.transaction;
         tx.set_visible(buffer_surface, true);
         tx.set_buffer_transform(buffer_surface, transform);
         tx.set_geometry(buffer_surface, &geometry);

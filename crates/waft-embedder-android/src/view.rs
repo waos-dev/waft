@@ -13,12 +13,14 @@
 //! through the registry (`views.rs`) by the id an event carries, and what it finds there must be
 //! that window's and no other's.
 //!
-//! While the view has no window it holds no buffers: what its picture was drawn into goes with the
-//! window (`picture.rs`), and the scene it kept is drawn again into new ones when a window arrives.
+//! While the view has no window it holds no buffers and no renderer: what its picture was drawn
+//! into and with goes with the window (`picture.rs`), and the scene it kept is drawn again with new
+//! ones when a window arrives.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use ndk::configuration::{Configuration, UiModeNight};
 use ndk::native_window::NativeWindow;
@@ -120,8 +122,6 @@ impl AndroidView {
         } = parts;
         let activity = AttachedActivity::default();
         let text_input = AndroidTextInput::new(application, activity.clone());
-        let mut context = valo::Context::new(gpu.device.clone(), gpu.queue.clone());
-        context.set_hide_missing_glyphs(true);
         let (request, config) = arrival.request.unzip();
         Rc::new_cyclic(|view| AndroidView {
             id,
@@ -137,7 +137,7 @@ impl AndroidView {
             window: RefCell::new(None),
             window_insets: Cell::new(None),
             content_rect: Cell::new([0; 4]),
-            picture: RefCell::new(ViewPicture::new(id, gpu, compositor, context)),
+            picture: RefCell::new(ViewPicture::new(id, gpu, compositor)),
             metrics: Cell::new(ViewMetrics::default()),
             gesture_settings: Cell::new(GestureSettings::default()),
             gesture_settings_untold: Cell::new(false),
@@ -259,11 +259,11 @@ impl AndroidView {
 
     /// The system gave the activity `window`: the picture reaches it, owed whatever the framework
     /// last drew.
-    pub(crate) fn window_arrived(&self, gpu: &Gpu, window: NativeWindow) {
+    pub(crate) fn window_arrived(&self, window: NativeWindow) {
         let arrived = self
             .picture
             .borrow_mut()
-            .window_arrived(gpu, &window, size_of(&window));
+            .window_arrived(&window, size_of(&window));
         if let Err(error) = arrived {
             crate::log::warn_to_log!("no picture on the window given: {error}");
         }
@@ -272,7 +272,7 @@ impl AndroidView {
     }
 
     /// The system took the window away: the view keeps the scene it showed and owes it, and
-    /// nothing it was drawn into.
+    /// nothing it was drawn into or with.
     pub(crate) fn window_gone(&self) {
         self.picture.borrow_mut().window_gone();
         self.window.borrow_mut().take();
@@ -308,6 +308,17 @@ impl AndroidView {
         if let Some(latest) = latest {
             self.draw(&latest);
         }
+    }
+
+    /// When the loop is to drop the view's renderer, which its frames have not needed for a while;
+    /// `None` while there is none to drop.
+    pub(crate) fn renderer_expiry(&self) -> Option<Instant> {
+        self.picture.borrow().renderer_expiry()
+    }
+
+    /// Drops the view's renderer if it is to be dropped by `now`.
+    pub(crate) fn drop_expired_renderer(&self, now: Instant) {
+        self.picture.borrow_mut().drop_expired_renderer(now);
     }
 
     /// Draws `scene`, its composition layers beneath it where the picture is composited.
