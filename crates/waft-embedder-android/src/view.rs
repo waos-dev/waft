@@ -314,12 +314,13 @@ impl AndroidView {
     }
 
     /// The system took the window away: the view keeps the scene it showed and owes it, and
-    /// nothing it was drawn into or with.
-    pub(crate) fn window_gone(&self) {
+    /// nothing it was drawn into or with. Returns closing `PanZoomEnd` reports for any active
+    /// classified touchpad gestures.
+    pub(crate) fn window_gone(&self) -> Vec<waft_embedder::PointerReport> {
         self.picture.borrow_mut().window_gone();
         self.window.borrow_mut().take();
-        self.trackpad.borrow_mut().clear();
         self.on_screen.set(false);
+        self.trackpad.borrow_mut().clear()
     }
 
     /// Passes one motion event's reports through this view's trackpad gesture recognizer.
@@ -327,16 +328,18 @@ impl AndroidView {
         &self,
         reports: Vec<waft_embedder::PointerReport>,
         from_mouse: bool,
+        source_device: i32,
         classification: crate::trackpad::Classification,
     ) -> Vec<waft_embedder::PointerReport> {
         self.trackpad
             .borrow_mut()
-            .take_event(reports, from_mouse, classification)
+            .take_event(reports, from_mouse, source_device, classification)
     }
 
-    /// Clears ongoing trackpad pans when this view's input queue is detached.
-    pub(crate) fn clear_trackpad(&self) {
-        self.trackpad.borrow_mut().clear();
+    /// Clears ongoing trackpad pans when this view's input queue is detached, returning closing
+    /// `PanZoomEnd` reports for any active classified touchpad gestures.
+    pub(crate) fn clear_trackpad(&self) -> Vec<waft_embedder::PointerReport> {
+        self.trackpad.borrow_mut().clear()
     }
 
     /// The window changed size: the picture follows it, and whatever it showed is gone.

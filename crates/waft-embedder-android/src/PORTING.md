@@ -204,6 +204,10 @@ Host implementation. Flutter analogue: the engine's Android embedder under
   Reason: design — the desktop hosts remove a mouse that leaves the window, and the framework hears of it no other way.
   Affect: a `MouseRegion` hears its exit as the mouse leaves the window for another, where Flutter's keeps its hover.
 
+- Change: on API 34+, `AMotionEvent_getClassification` (`TWO_FINGER_SWIPE`, `PINCH` with historical `AXIS_GESTURE_PINCH_SCALE_FACTOR`, and `MULTI_FINGER_SWIPE`) is translated into `PointerDeviceKind::Trackpad` pan-zoom streams keyed by Android input device id (and multi-finger system swipes are suppressed), where Flutter's `AndroidTouchProcessor` handles only buttonless-mouse pans.
+  Reason: platform — modern Android touchpads report two-finger scroll and pinch as classified synthetic touch events rather than mouse presses.
+  Affect: touchpad scroll and pinch-to-zoom work natively on Android 14+ without colliding with touchscreen touches or leaking 3-finger system swipes.
+
 ## Deferred
 
 - Haptics. Trigger: an app that needs them, which is Java code of the activity's own, as Flutter's is.

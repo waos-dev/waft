@@ -268,7 +268,12 @@ impl<C: EmbedderClient> Host<C> {
             ActivityEvent::InputQueueDestroyed(done) => {
                 self.input_queues.detach(view);
                 if let Some(view) = self.views.get(view) {
-                    view.clear_trackpad();
+                    let ended = view.clear_trackpad();
+                    if !ended.is_empty()
+                        && let Some(client) = &mut self.client
+                    {
+                        client.pointer_reports(ended);
+                    }
                 }
                 done.give();
             }
@@ -388,8 +393,11 @@ impl<C: EmbedderClient> Host<C> {
     /// display's signal stops with the last window.
     fn window_gone(&mut self, id: ViewId) {
         if let Some(view) = self.views.get(id) {
-            view.window_gone();
+            let ended = view.window_gone();
             if let Some(client) = &mut self.client {
+                if !ended.is_empty() {
+                    client.pointer_reports(ended);
+                }
                 client.window_changed(id);
             }
         }
@@ -639,9 +647,11 @@ impl<C: EmbedderClient> Host<C> {
         let scroll_factors = view_handle.scroll_factors();
         // As the engine compares it: a source that is a mouse's alone.
         let from_mouse = motion.source() == Source::Mouse;
+        let source_device = motion.device_id();
         let classification = crate::input::classification_of(motion);
         let reports = crate::input::reports_of(motion, view, scroll_factors);
-        let reports = view_handle.take_trackpad_reports(reports, from_mouse, classification);
+        let reports =
+            view_handle.take_trackpad_reports(reports, from_mouse, source_device, classification);
         if reports.is_empty() {
             return;
         }

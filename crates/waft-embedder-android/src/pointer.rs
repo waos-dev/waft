@@ -12,6 +12,10 @@ pub mod tool {
     pub const STYLUS: u32 = 2;
     pub const MOUSE: u32 = 3;
     pub const ERASER: u32 = 4;
+    /// Synthetic device kind bit for Android 14+ classified trackpad pan/pinch streams so they
+    /// never collide with touchscreen finger ids in `PointerDataPacketConverter`.
+    #[cfg(any(target_os = "android", test))]
+    pub const TRACKPAD: u32 = 5;
 }
 
 /// Flutter's `kFlutterPointerButtonMouse*`, which are also Android's `BUTTON_*` for the

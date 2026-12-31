@@ -327,6 +327,37 @@ fn read_clip(
             return Ok(Ok(bytes));
         }
     }
+    if mime == TEXT {
+        // URI-backed clips (e.g. `ClipData.newUri` with a `text/html` content provider) carry no
+        // inline `getText()`. Coerce only URI items after checking every item for explicit text so
+        // earlier non-text items cannot mask a later text item and intents never leak.
+        for index in 0..count {
+            let item = env
+                .call_method(
+                    &clip,
+                    jni_str!("getItemAt"),
+                    jni_sig!("(I)Landroid/content/ClipData$Item;"),
+                    &[JValue::Int(index)],
+                )?
+                .l()?;
+            if uri_of(env, &item)?.is_null() {
+                continue;
+            }
+            let coerced = env
+                .call_method(
+                    &item,
+                    jni_str!("coerceToText"),
+                    jni_sig!("(Landroid/content/Context;)Ljava/lang/CharSequence;"),
+                    &[JValue::Object(context)],
+                )?
+                .l()?;
+            if let Some(text) = string_of(env, &coerced)?
+                && !text.is_empty()
+            {
+                return Ok(Ok(text.into_bytes()));
+            }
+        }
+    }
     Ok(Err(ClipboardError::NotFound))
 }
 
