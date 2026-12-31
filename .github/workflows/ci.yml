@@ -86,3 +86,20 @@ jobs:
           RUST_TEST_THREADS=1 cargo test -p winui_gallery --no-fail-fast --test all
           cargo test -p winui_gallery --no-fail-fast \
             --lib --bins --test anchored_flyout --test navigation_scroll_viewport --test scroll_tab_viewer
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Android target
+        run: rustup target add aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      # The host's own crate and an app that reaches past it: every other crate is linted for the
+      # systems above. Clippy links nothing, so the runner's own NDK is only named, for a build
+      # script that asks for it. The host starts threads, as a platform may.
+      - name: Lint
+        run: |
+          export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          cargo clippy --no-deps --target aarch64-linux-android --all-targets \
+            -p waft-embedder-android -p android_composition \
+            -- -D warnings -A clippy::disallowed_methods

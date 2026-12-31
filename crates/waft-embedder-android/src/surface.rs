@@ -4,7 +4,8 @@
 //! The system takes the window away when the activity goes to the background and gives a
 //! new one back on return, so the surface is made and dropped over the host's life while
 //! the view outlives both. A draw with no surface is refused like any other, and the view
-//! decides what to do about it.
+//! decides what to do about it. The renderer is made at the first draw on a surface and goes with
+//! the surface, as it does where the view's picture is composited.
 
 // Naming Android's display to wgpu is the one `unsafe` here: see `Target`.
 #![allow(unsafe_code)]
@@ -14,40 +15,40 @@ use raw_window_handle::{
     AndroidDisplayHandle, DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle,
     RawDisplayHandle, WindowHandle,
 };
-use waft_embedder::{Picture, PreparedPrograms};
+use waft_embedder::Picture;
 
 use crate::gpu::Gpu;
+use crate::renderer::Renderer;
 
 pub(crate) struct Surface {
     /// `None` between the window being taken away and the next one arriving.
     surface: Option<valo::Surface>,
-    context: valo::Context,
-    /// The fragment programs the context has prepared for the surface's format.
-    prepared_programs: PreparedPrograms,
+    gpu: Gpu,
+    /// What the pictures are drawn with, made at the first draw on the surface.
+    renderer: Option<Renderer>,
 }
 
 impl Surface {
-    /// A surface with no window yet, which renders with `context`.
-    pub(crate) fn new(context: valo::Context) -> Surface {
+    /// A surface on `gpu`'s device with no window yet.
+    pub(crate) fn new(gpu: &Gpu) -> Surface {
         Surface {
             surface: None,
-            context,
-            prepared_programs: PreparedPrograms::new(),
+            gpu: gpu.clone(),
+            renderer: None,
         }
     }
 
-    /// The system gave the activity `window`, `size` pixels large: a surface on it, on `gpu`'s
-    /// device. `Err` where wgpu makes none.
+    /// The system gave the activity `window`, `size` pixels large: a surface on it. `Err` where
+    /// wgpu makes none.
     pub(crate) fn window_arrived(
         &mut self,
-        gpu: &Gpu,
         window: &NativeWindow,
         size: [u32; 2],
     ) -> Result<(), String> {
         let made = valo::Surface::new_with_options(
-            &gpu.instance,
-            &gpu.adapter,
-            &gpu.device,
+            &self.gpu.instance,
+            &self.gpu.adapter,
+            &self.gpu.device,
             Target(window.clone()),
             size,
             valo::SurfaceOptions::default(),
@@ -57,9 +58,10 @@ impl Surface {
         Ok(())
     }
 
-    /// The system took the window away, and the surface with it.
+    /// The system took the window away, and the surface and the renderer with it.
     pub(crate) fn window_gone(&mut self) {
         self.surface = None;
+        self.renderer = None;
     }
 
     /// The window changed size: the surface follows it.
@@ -80,12 +82,13 @@ impl Surface {
         let Some(surface) = &mut self.surface else {
             return Err(valo::Refused::Lost);
         };
-        let format = surface.format();
-        self.prepared_programs
-            .prepare_new(|effect| self.context.prepare_runtime_effect(effect, format));
+        let renderer = self
+            .renderer
+            .get_or_insert_with(|| Renderer::new(&self.gpu));
+        renderer.prepare_programs(surface.format());
         let frame = surface.acquire()?;
-        self.context.render(picture, &frame.target(Some(clear)));
-        self.context.present(frame);
+        renderer.render(picture, &frame.target(Some(clear)));
+        renderer.present(frame);
         Ok(())
     }
 }

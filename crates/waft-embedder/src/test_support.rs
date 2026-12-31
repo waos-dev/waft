@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use valo::{Context, ImageDesc};
 
-use crate::{CompositionLayer, HardwareBuffer, Image, Picture, Placement};
+use crate::{CompositionLayer, HardwareBuffer, Image, Picture, Placement, PresentOptions};
 
 /// One device for the whole test process, created on first use.
 ///
@@ -163,10 +163,11 @@ pub fn idle_layer() -> Arc<dyn CompositionLayer> {
 struct IdleLayer;
 
 impl CompositionLayer for IdleLayer {
-    fn present(
+    fn present_with(
         &self,
         _buffer: Arc<dyn HardwareBuffer>,
         _children: Vec<(Arc<dyn CompositionLayer>, Placement)>,
+        _options: PresentOptions,
         _released: Box<dyn FnOnce() + Send + Sync>,
     ) {
     }

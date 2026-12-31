@@ -22,6 +22,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use waft_embedder::{TextInputClientId, View, ViewId};
 
@@ -96,6 +97,23 @@ impl Views {
     /// Whether the system gives any view a window now.
     pub(crate) fn any_has_window(&self) -> bool {
         self.views.borrow().values().any(|view| view.has_window())
+    }
+
+    /// When the loop is to drop the first renderer its view's frames have not needed for a while;
+    /// `None` while there is none to drop.
+    pub(crate) fn renderer_expiry(&self) -> Option<Instant> {
+        self.views
+            .borrow()
+            .values()
+            .filter_map(|view| view.renderer_expiry())
+            .min()
+    }
+
+    /// Drops each view's renderer that is to be dropped by `now`.
+    pub(crate) fn drop_expired_renderers(&self, now: Instant) {
+        for view in self.views.borrow().values() {
+            view.drop_expired_renderer(now);
+        }
     }
 
     /// The view numbered `id` asks for a frame. Answers whether that is news: not for a view that

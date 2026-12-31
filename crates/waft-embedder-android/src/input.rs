@@ -2,15 +2,115 @@
 //! there, a device's add, each press's identifier and the deltas are the converter's
 //! (`PointerDataPacketConverter`), which the client runs.
 
+// Querying API 33+ `AMotionEvent_getClassification` via `dlsym` and historical gesture axes
+// requires FFI to `libandroid`.
+#![allow(unsafe_code)]
+
+use std::sync::OnceLock;
 use std::time::Duration;
 
-use ndk::event::{Axis, MotionAction, MotionEvent, Pointer, ToolType};
+use ndk::event::{Axis, MotionAction, MotionEvent, Pointer, Source, ToolType};
 use waft_embedder::{Contact, PointerDeviceKind, PointerReport, ReportedChange, ViewId};
 
-use crate::pointer::{buttons_of, device_id, kind_of_tool, scroll_delta, tool};
+use crate::pointer::{
+    buttons_of, device_id, kind_of_tool, leaves_as_hover_ends, scaled_scroll_delta, tool,
+};
+use crate::trackpad::Classification;
 
-/// The reports one motion event makes, in the order the framework takes them.
-pub(crate) fn reports_of(event: &MotionEvent, view_id: ViewId) -> Vec<PointerReport> {
+/// `AMOTION_EVENT_AXIS_GESTURE_PINCH_SCALE_FACTOR` (API 34).
+const AXIS_GESTURE_PINCH_SCALE_FACTOR: i32 = 52;
+/// `AMOTION_EVENT_CLASSIFICATION_*` (API 34).
+const CLASSIFICATION_TWO_FINGER_SWIPE: i32 = 3;
+const CLASSIFICATION_MULTI_FINGER_SWIPE: i32 = 4;
+const CLASSIFICATION_PINCH: i32 = 5;
+
+/// Android's classification of `event` (`AMotionEvent_getClassification`, API 33+), with the
+/// combined pinch scale factor across batched historical samples for `Pinch`.
+pub(crate) fn classification_of(event: &MotionEvent) -> Classification {
+    type GetClassification = unsafe extern "C" fn(*const ndk_sys::AInputEvent) -> i32;
+    static GET_CLASSIFICATION: OnceLock<Option<GetClassification>> = OnceLock::new();
+    let get = *GET_CLASSIFICATION.get_or_init(|| {
+        // SAFETY: `RTLD_DEFAULT` and a NUL-terminated symbol name in `libandroid`.
+        let sym = unsafe {
+            libc::dlsym(
+                libc::RTLD_DEFAULT,
+                c"AMotionEvent_getClassification".as_ptr(),
+            )
+        };
+        if sym.is_null() {
+            None
+        } else {
+            // SAFETY: `AMotionEvent_getClassification` has the exact C signature above on API 33+.
+            Some(unsafe { std::mem::transmute::<*mut libc::c_void, GetClassification>(sym) })
+        }
+    });
+    let Some(get) = get else {
+        return Classification::None;
+    };
+    // SAFETY: `event.ptr()` is a valid `AInputEvent` of motion type.
+    let raw = unsafe { get(event.ptr().as_ptr()) };
+    match raw {
+        CLASSIFICATION_TWO_FINGER_SWIPE => Classification::TwoFingerSwipe,
+        CLASSIFICATION_MULTI_FINGER_SWIPE => Classification::MultiFingerSwipe,
+        CLASSIFICATION_PINCH => Classification::Pinch {
+            scale_factor: pinch_scale_factor(event),
+        },
+        _ => Classification::None,
+    }
+}
+
+/// Multiplies `AXIS_GESTURE_PINCH_SCALE_FACTOR` across all batched historical samples and the
+/// current sample on pointer 0 (where Android reports touchpad pinch scale deltas).
+fn pinch_scale_factor(event: &MotionEvent) -> f64 {
+    if event.pointer_count() == 0 {
+        return 1.0;
+    }
+    let ptr = event.ptr().as_ptr();
+    let mut scale = 1.0_f64;
+    // SAFETY: `ptr` is a valid motion event with at least one pointer (`pointer_index = 0`).
+    let history = unsafe { ndk_sys::AMotionEvent_getHistorySize(ptr) };
+    for index in 0..history {
+        // SAFETY: `index < history` and `pointer_index = 0 < pointer_count`.
+        let factor = f64::from(unsafe {
+            ndk_sys::AMotionEvent_getHistoricalAxisValue(
+                ptr,
+                AXIS_GESTURE_PINCH_SCALE_FACTOR,
+                0,
+                index,
+            )
+        });
+        if factor.is_finite() && factor > 0.0 {
+            scale *= factor;
+        }
+    }
+    // SAFETY: `pointer_index = 0 < pointer_count`.
+    let current = f64::from(unsafe {
+        ndk_sys::AMotionEvent_getAxisValue(ptr, AXIS_GESTURE_PINCH_SCALE_FACTOR, 0)
+    });
+    if current.is_finite() && current > 0.0 {
+        scale *= current;
+    }
+    scale
+}
+
+/// Whether `event` is a mouse's, as `MotionEvent.isFromSource(InputDevice.SOURCE_MOUSE)`: a
+/// touchpad's and a drawing tablet's are too.
+pub(crate) fn is_from_mouse(event: &MotionEvent) -> bool {
+    let mouse = i32::from(Source::Mouse);
+    i32::from(event.source()) & mouse == mouse
+}
+
+/// The reports one motion event makes, in the order the framework takes them, a wheel's notch
+/// scrolling by `scroll_factors`.
+///
+/// A mouse's button pressed or released beside the first or the last arrives as a move with the
+/// buttons then held, so `ButtonPress` and `ButtonRelease`, which come with it, make none, as in
+/// the engine.
+pub(crate) fn reports_of(
+    event: &MotionEvent,
+    view_id: ViewId,
+    scroll_factors: [f64; 2],
+) -> Vec<PointerReport> {
     // The NDK reports event times in nanoseconds, on `System.nanoTime`'s scale, where
     // the Java API reports milliseconds. The framework's velocity tracker measures a
     // fling from these, so the unit decides whether a fling happens at all.
@@ -60,18 +160,31 @@ pub(crate) fn reports_of(event: &MotionEvent, view_id: ViewId) -> Vec<PointerRep
                 reports.push(report(&pointer, view_id, moved, time_stamp));
             }
         }
-        MotionAction::HoverMove => {
+        // Android tells a pointer's first hover in the window as its enter alone, where it came in.
+        MotionAction::HoverEnter | MotionAction::HoverMove => {
             let pointer = event.pointer_at_index(event.pointer_index());
             let hover = ReportedChange::Hover {
                 buttons: buttons(&pointer),
             };
             reports.push(report(&pointer, view_id, hover, time_stamp));
         }
+        MotionAction::HoverExit => {
+            let pointer = event.pointer_at_index(event.pointer_index());
+            if leaves_as_hover_ends(kind_of(&pointer), buttons(&pointer)) {
+                reports.push(report(
+                    &pointer,
+                    view_id,
+                    ReportedChange::Remove,
+                    time_stamp,
+                ));
+            }
+        }
         MotionAction::Scroll => {
             let pointer = event.pointer_at_index(event.pointer_index());
-            let delta = scroll_delta(
+            let delta = scaled_scroll_delta(
                 pointer.axis_value(Axis::Hscroll),
                 pointer.axis_value(Axis::Vscroll),
+                scroll_factors,
             );
             let scroll = ReportedChange::Scroll { delta };
             reports.push(report(&pointer, view_id, scroll, time_stamp));

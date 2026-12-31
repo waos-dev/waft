@@ -31,11 +31,12 @@ camera = "Scan QR codes."           # NSCameraUsageDescription + macOS entitleme
 microphone = "Record voice notes."  # NSMicrophoneUsageDescription + macOS audio-input entitlement
 
 [package.metadata.waft.macos]
-info_plist = "macos/Info.plist"     # your partial Info.plist, merged into Waft's: LSUIElement, CFBundleURLTypes…
+info_plist = "macos/Info.plist"     # your partial Info.plist, merged into Waft's: LSUIElement, CFBundleVersion, CFBundleURLTypes…
 minimum_version = "11.0"            # compiled for it, and LSMinimumSystemVersion; defaults to the Rust target's own
 entitlements = "macos/App.entitlements"
 helpers = [{ package = "my-tools", bin = "my-helper" }]  # workspace binaries placed in Contents/Helpers/<bin>
 libraries = [{ package = "my-plugin", lib = "my_plugin" }]
+frameworks = ["vendor/Sparkle.framework"]  # prebuilt .framework, .xcframework or .dylib in Contents/Frameworks; signed inside-out, adds @rpath
 
 [package.metadata.waft.ios]
 info_plist = "ios/Info.plist"       # your partial Info.plist, merged into Waft's
@@ -64,7 +65,7 @@ mime_type = "text/markdown"
 
 Signing happens automatically when credentials are present — never by flag:
 
-- **macOS (`macos`, `dmg`)**: signs inside-out with `APPLE_SIGNING_IDENTITY` (or a unique `Developer ID Application` certificate in your keychain) under the hardened runtime, and notarizes when `APPLE_ID`, `APPLE_TEAM_ID`, and `APPLE_APP_SPECIFIC_PASSWORD` (or `APPLE_KEYCHAIN_PROFILE`) are set.
+- **macOS (`macos`, `dmg`)**: signs inside-out with `APPLE_SIGNING_IDENTITY` (or a unique `Developer ID Application` certificate in your keychain) under the hardened runtime — including nested Mach-O binaries and bundles inside `frameworks` while preserving their existing entitlements (`--preserve-metadata=entitlements`) — and notarizes when `APPLE_ID`, `APPLE_TEAM_ID`, and `APPLE_APP_SPECIFIC_PASSWORD` (or `APPLE_KEYCHAIN_PROFILE`) are set. When `frameworks` is configured, `@executable_path/../Frameworks` is added to the app and helper `LC_RPATH` before signing.
 - **iOS (`ios`, `ipa`)**: signs with your Apple development or distribution identity and provisioning profile (`--export-method app-store-connect`, `ad-hoc`, `enterprise`, or `release-testing`).
 - **Android (`apk`)**: debug builds sign with the debug key; release builds sign with `[package.metadata.waft.android.release]` or `WAFT_ANDROID_KEYSTORE` / `WAFT_ANDROID_KEY_ALIAS` / `WAFT_ANDROID_STORE_PASSWORD`.
 - **Windows (`msi`, `nsis`)**: signs executables and installers with `signtool` (`certificate_thumbprint`) or a custom `sign_command`.

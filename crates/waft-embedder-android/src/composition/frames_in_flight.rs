@@ -34,6 +34,12 @@ impl FramesInFlight {
         }
     }
 
+    /// Waits until no frame is pending: the device lets go of what a frame was drawn with once the
+    /// frame is known to be done, which no later frame says of a view that draws no more.
+    pub(super) fn finish(&mut self) {
+        self.pending.clear();
+    }
+
     /// A frame was submitted, its last submission `submission`.
     pub(super) fn submitted(&mut self, submission: FrameSubmission) {
         self.pending.push_back(submission);

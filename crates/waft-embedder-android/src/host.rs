@@ -32,7 +32,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ndk::configuration::{Configuration, UiModeNight};
-use ndk::event::{InputEvent, KeyAction, KeyEvent, Keycode, MotionEvent};
+use ndk::event::{InputEvent, KeyAction, KeyEvent, Keycode, MotionEvent, Source};
 use ndk::looper::ThreadLooper;
 use ndk::native_window::NativeWindow;
 use waft_embedder::{
@@ -210,18 +210,21 @@ impl<C: EmbedderClient> Host<C> {
         }
     }
 
-    /// How long the loop may wait: no longer than the framework's earliest timer and the
-    /// expiry of the app's copy on the clipboard, and not at all while it has work of its own.
+    /// How long the loop may wait: no longer than the framework's earliest timer, the expiry of the
+    /// app's copy on the clipboard and that of a view's renderer, and not at all while it has work
+    /// of its own.
     fn timeout(&self) -> Option<Duration> {
         if self.refreshed.get().is_some() || self.platform.wakes.wake_now_requested() {
             return Some(Duration::ZERO);
         }
-        let timer = self.platform.wakes.timer_wakeup();
-        let expiry = self.platform.clipboard.expiry();
-        let due = match (timer, expiry) {
-            (Some(timer), Some(expiry)) => Some(timer.min(expiry)),
-            (timer, expiry) => timer.or(expiry),
-        };
+        let due = [
+            self.platform.wakes.timer_wakeup(),
+            self.platform.clipboard.expiry(),
+            self.views.renderer_expiry(),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
         due.map(|due| due.saturating_duration_since(Instant::now()))
     }
 
@@ -264,6 +267,14 @@ impl<C: EmbedderClient> Host<C> {
             }
             ActivityEvent::InputQueueDestroyed(done) => {
                 self.input_queues.detach(view);
+                if let Some(view) = self.views.get(view) {
+                    let ended = view.clear_trackpad();
+                    if !ended.is_empty()
+                        && let Some(client) = &mut self.client
+                    {
+                        client.pointer_reports(ended);
+                    }
+                }
                 done.give();
             }
             ActivityEvent::Destroyed { finishing } => self.activity_destroyed(view, finishing),
@@ -281,12 +292,15 @@ impl<C: EmbedderClient> Host<C> {
         configuration: Configuration,
         restored: bool,
     ) {
-        let view = match self.views.get(id) {
-            Some(view) => view,
-            None => self.add_view(id, activity, configuration.clone()),
+        let (view, added) = match self.views.get(id) {
+            Some(view) => (view, false),
+            None => (self.add_view(id, activity, configuration.clone()), true),
         };
         view.attach(activity, configuration);
         crate::window_insets::hear(&self.application, activity, id);
+        if added && let Some(client) = &mut self.client {
+            client.view_added(id);
+        }
         if !restored && !activity.is_document() {
             crate::intents::read_launch_intent(activity);
         }
@@ -294,7 +308,7 @@ impl<C: EmbedderClient> Host<C> {
 
     /// The view numbered `id`, which `activity` arrived as, one of the app's from now on, without
     /// a window yet: what its activity's keyboard types and the insets Android applies to its
-    /// window are told as that view's. The client hears of it, once there is one.
+    /// window are told as that view's.
     fn add_view(
         &mut self,
         id: ViewId,
@@ -313,9 +327,6 @@ impl<C: EmbedderClient> Host<C> {
             },
         );
         self.views.add(Rc::clone(&view));
-        if let Some(client) = &mut self.client {
-            client.view_added(id);
-        }
         view
     }
 
@@ -353,8 +364,9 @@ impl<C: EmbedderClient> Host<C> {
         let Some(view) = self.views.get(id) else {
             return;
         };
-        view.window_arrived(&self.gpu, window.clone());
+        view.window_arrived(window.clone());
         view.refresh_gesture_settings();
+        view.refresh_scroll_factors();
         self.sync_configuration(&view);
         self.sync_screen(&view);
         view.refresh_metrics(view.density(), self.screen_id());
@@ -381,8 +393,11 @@ impl<C: EmbedderClient> Host<C> {
     /// display's signal stops with the last window.
     fn window_gone(&mut self, id: ViewId) {
         if let Some(view) = self.views.get(id) {
-            view.window_gone();
+            let ended = view.window_gone();
             if let Some(client) = &mut self.client {
+                if !ended.is_empty() {
+                    client.pointer_reports(ended);
+                }
                 client.window_changed(id);
             }
         }
@@ -416,6 +431,7 @@ impl<C: EmbedderClient> Host<C> {
         };
         view.set_configuration(configuration);
         view.refresh_gesture_settings();
+        view.refresh_scroll_factors();
         self.sync_configuration(&view);
         self.sync_screen(&view);
         self.sync_geometry(id);
@@ -597,8 +613,10 @@ impl<C: EmbedderClient> Host<C> {
         }
     }
 
-    /// The input the views received since the last read.
+    /// The input the views received since the last read. Any pending IME edits/actions are
+    /// flushed first so taps and keys see the text as the user left it.
     fn read_input(&mut self) {
+        self.hand_on_typing();
         // The queues are the loop's, and nothing the framework is handed an event in reaches them.
         let queues = std::mem::take(&mut self.input_queues);
         queues.read(|view, event| self.on_input(view, event));
@@ -608,12 +626,14 @@ impl<C: EmbedderClient> Host<C> {
     /// Takes one event of the input of the view numbered `view`, and answers whether it was
     /// handled. A key left unhandled goes on through the window's views, to the text input's when
     /// a field takes text (`text_input.rs`), and to the system's own handling, such as the volume
-    /// keys'.
+    /// keys'. A mouse's event always goes on so: Android resolves the pointer's icon
+    /// (`mouse_cursor.rs`) only from the mouse's events that reach the window's views, which do
+    /// nothing else with them.
     fn on_input(&mut self, view: ViewId, event: &InputEvent) -> bool {
         match event {
             InputEvent::MotionEvent(motion) => {
                 self.on_motion(view, motion);
-                true
+                !crate::input::is_from_mouse(motion)
             }
             InputEvent::KeyEvent(key) => self.on_key(view, key),
             _ => false,
@@ -621,7 +641,17 @@ impl<C: EmbedderClient> Host<C> {
     }
 
     fn on_motion(&mut self, view: ViewId, motion: &MotionEvent) {
-        let reports = crate::input::reports_of(motion, view);
+        let Some(view_handle) = self.views.get(view) else {
+            return;
+        };
+        let scroll_factors = view_handle.scroll_factors();
+        // As the engine compares it: a source that is a mouse's alone.
+        let from_mouse = motion.source() == Source::Mouse;
+        let source_device = motion.device_id();
+        let classification = crate::input::classification_of(motion);
+        let reports = crate::input::reports_of(motion, view, scroll_factors);
+        let reports =
+            view_handle.take_trackpad_reports(reports, from_mouse, source_device, classification);
         if reports.is_empty() {
             return;
         }
@@ -639,7 +669,11 @@ impl<C: EmbedderClient> Host<C> {
     /// first, as Flutter's `KeyboardManager` hands it to its `KeyEmbedderResponder`; one the
     /// framework leaves goes on through the window's views, to the text input's when a field
     /// takes text (`text_input.rs`), as Flutter redispatches it to its view.
+    ///
+    /// What the keyboard typed before the key is handed on first, so that the framework acts on
+    /// the key with the text the user pressed it at.
     fn on_key(&mut self, view: ViewId, key: &KeyEvent) -> bool {
+        self.hand_on_typing();
         if key.key_code() == Keycode::Back {
             if key.action() == KeyAction::Up {
                 self.go_back(view);
@@ -692,7 +726,8 @@ impl<C: EmbedderClient> Host<C> {
     /// What the framework is waiting for: what the intents that reached the app ask of it, what the
     /// keyboard typed, the clipboard's change once the host cleared a copy of the app's whose time
     /// came, a wake, when one was asked for or its timer wakeup has arrived, and a frame at the
-    /// display's refresh.
+    /// display's refresh; then the renderers no frame has needed for a while are dropped, after the
+    /// frame, which may need one.
     fn serve_requests(&mut self) {
         self.hand_on_failed_requests();
         self.remove_views_of_removed_tasks();
@@ -710,6 +745,7 @@ impl<C: EmbedderClient> Host<C> {
             client.wake(elapsed);
         }
         self.pace();
+        self.views.drop_expired_renderers(Instant::now());
     }
 
     /// Tells the client of the requests for views that got none.

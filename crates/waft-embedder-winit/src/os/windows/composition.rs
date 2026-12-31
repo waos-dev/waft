@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak, mpsc};
 
 use waft_embedder::{
     AcceptedBuffers, AcceptedFormat, CompositionLayer, Compositor, GpuId, GpuMemory,
-    HardwareBuffer, HardwareBufferFormat, LayerPicture, Placement, ViewId,
+    HardwareBuffer, HardwareBufferFormat, LayerPicture, Placement, PresentOptions, ViewId,
 };
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
@@ -536,12 +536,19 @@ fn as_windows(layer: Arc<dyn CompositionLayer>) -> Option<Arc<WindowsLayer>> {
 }
 
 impl CompositionLayer for WindowsLayer {
-    fn present(
+    /// Copies the buffer into the layer's swapchain, all of it, whatever the damage: the swapchain's
+    /// next buffer does not hold the picture before it.
+    fn present_with(
         &self,
         buffer: Arc<dyn HardwareBuffer>,
         children: Vec<(Arc<dyn CompositionLayer>, Placement)>,
+        options: PresentOptions,
         released: Box<dyn FnOnce() + Send + Sync>,
     ) {
+        if options.acquire_fence.is_some() {
+            released();
+            return;
+        }
         let any: &dyn std::any::Any = &*buffer;
         let Some(shared) = any.downcast_ref::<SharedTexture>() else {
             released();

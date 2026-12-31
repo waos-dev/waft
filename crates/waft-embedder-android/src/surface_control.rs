@@ -16,11 +16,14 @@ use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use std::time::Instant;
+
 use ndk::hardware_buffer::HardwareBufferRef;
 use ndk::native_window::NativeWindow;
 use ndk_sys::{AHardwareBuffer, ANativeWindow, ARect};
 
 use crate::buffer_transform::BufferTransform;
+use crate::layer_geometry::Geometry;
 
 #[repr(C)]
 struct ASurfaceControl {
@@ -106,6 +109,12 @@ unsafe extern "C" {
         surface_control: *mut ASurfaceControl,
         crop: *const ARect,
     );
+    fn ASurfaceTransaction_setDamageRegion(
+        transaction: *mut ASurfaceTransaction,
+        surface_control: *mut ASurfaceControl,
+        rects: *const ARect,
+        count: u32,
+    );
     fn ASurfaceTransactionStats_getASurfaceControls(
         stats: *mut ASurfaceTransactionStats,
         out_surface_controls: *mut *mut *mut ASurfaceControl,
@@ -118,6 +127,7 @@ unsafe extern "C" {
         stats: *mut ASurfaceTransactionStats,
         surface_control: *mut ASurfaceControl,
     ) -> i32;
+    fn ASurfaceTransactionStats_getLatchTime(stats: *mut ASurfaceTransactionStats) -> i64;
 }
 
 /// `ASURFACE_TRANSACTION_VISIBILITY_HIDE` and `_SHOW`.
@@ -180,16 +190,6 @@ impl Drop for SurfaceControl {
     }
 }
 
-/// Where a surface control lies in its parent: its own pixels in `crop`, scaled by `scale` about
-/// its origin, the origin at `position`, in the parent's pixels.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Geometry {
-    pub(crate) position: [i32; 2],
-    pub(crate) scale: f32,
-    /// `[left, top, right, bottom]`, in the surface control's own pixels.
-    pub(crate) crop: [i32; 4],
-}
-
 /// One transaction: what it changes, applied atomically when it is, and what it runs once its
 /// frame is on screen.
 pub(crate) struct Transaction {
@@ -242,6 +242,43 @@ impl Transaction {
         unsafe { ASurfaceTransaction_setBuffer(self.raw, surface.raw, buffer.as_ptr(), fence) };
     }
 
+    /// Says that the buffer this transaction sets on `surface` differs from the one before it in
+    /// `region`, non-empty rectangles `[left, top, right, bottom]` in its pixels. `surface` keeps
+    /// the region until a transaction says another.
+    pub(crate) fn set_damage_region(&mut self, surface: &SurfaceControl, region: &[[i32; 4]]) {
+        // Callers pass the explicit full buffer rectangle for full damage (`surface_damage.rs`) so
+        // every rect handed to `ASurfaceTransaction_setDamageRegion` is strictly non-empty.
+        debug_assert!(
+            !region.is_empty() && region.iter().all(|[l, t, r, b]| l < r && t < b),
+            "damage region rectangles must be non-empty"
+        );
+        if region.is_empty() {
+            return;
+        }
+        let rects: Vec<ARect> = region.iter().copied().map(rect).collect();
+        // SAFETY: a live transaction and surface control; the rectangles live across the call,
+        // which copies them, and are as many as it is told.
+        unsafe {
+            ASurfaceTransaction_setDamageRegion(
+                self.raw,
+                surface.raw,
+                rects.as_ptr(),
+                rects.len() as u32,
+            );
+        }
+    }
+
+    /// Shows no buffer on `surface`, which the system then hands over a release fence for as for one
+    /// replaced. Before Android 14 SurfaceFlinger ignores it (`setClientStateLocked` in
+    /// `SurfaceFlinger.cpp`), and lets go of the buffer only as `surface` is taken out of the tree
+    /// and released, so a caller does that too.
+    pub(crate) fn clear_buffer(&mut self, surface: &SurfaceControl) {
+        // SAFETY: a live transaction and surface control. The header marks the buffer as never
+        // null, but the call passes it on unread, and Chromium's `GLSurfaceEGLSurfaceControl`
+        // clears a surface's buffer so.
+        unsafe { ASurfaceTransaction_setBuffer(self.raw, surface.raw, ptr::null_mut(), NO_FENCE) };
+    }
+
     /// Whether SurfaceFlinger may take `surface`'s buffer as covering what lies beneath it.
     pub(crate) fn set_opaque(&mut self, surface: &SurfaceControl, opaque: bool) {
         let transparency = if opaque { OPAQUE } else { TRANSLUCENT };
@@ -251,13 +288,7 @@ impl Transaction {
 
     /// Places `surface` in its parent as `geometry` says.
     pub(crate) fn set_geometry(&mut self, surface: &SurfaceControl, geometry: &Geometry) {
-        let [left, top, right, bottom] = geometry.crop;
-        let crop = ARect {
-            left,
-            top,
-            right,
-            bottom,
-        };
+        let crop = rect(geometry.crop);
         let [x, y] = geometry.position;
         // SAFETY: a live transaction and surface control; the crop lives across its call, and the
         // scale is positive, as the call asks.
@@ -304,6 +335,15 @@ impl Drop for Transaction {
     }
 }
 
+fn rect([left, top, right, bottom]: [i32; 4]) -> ARect {
+    ARect {
+        left,
+        top,
+        right,
+        bottom,
+    }
+}
+
 /// What the system calls once an applied transaction's frame is on screen: the closure
 /// `on_complete` boxed, with the stats, valid for the call alone.
 unsafe extern "C" fn completed(context: *mut c_void, stats: *mut ASurfaceTransactionStats) {
@@ -328,6 +368,14 @@ pub(crate) enum PreviousRelease {
 }
 
 impl Completion {
+    /// When SurfaceFlinger latched this transaction, mapped onto `web_time::Instant` (`None` if
+    /// the system reports no latch time, i.e. `-1`).
+    pub(crate) fn latch_time(&self) -> Option<Instant> {
+        // SAFETY: `self.stats` is valid for the duration of the `on_complete` callback.
+        let nanos = unsafe { ASurfaceTransactionStats_getLatchTime(self.stats) };
+        (nanos >= 0).then(|| crate::vsync::instant_of(nanos))
+    }
+
     /// The release of the buffer `surface` showed before the transaction's: the fence the system
     /// hands over for it, which signals once the compositor is done with it.
     pub(crate) fn previous_release(&self, surface: &SurfaceControl) -> PreviousRelease {

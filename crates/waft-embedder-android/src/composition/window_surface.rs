@@ -6,8 +6,9 @@
 //! `services/surfaceflinger/FrontEnd/LayerSnapshotBuilder.cpp`; `RequestedLayerState::getBufferSize`
 //! is `INVALID_RECT` with no buffer). A `NativeActivity` takes its window's surface from the view
 //! system (`Window.takeSurface`), so nothing else draws it: the app owns the window's content, and
-//! this is it. It shows only where the view's picture does not yet cover the window, before the
-//! first frame and while a new size has not been drawn.
+//! this is it. It shows where no picture of the view's covers the window: before the first frame,
+//! while a new size has not been drawn, and around the composition layers of a frame left undrawn
+//! (`view_drawing`), whose background it is.
 //!
 //! The invariant: the buffer is the window's size, drawn again whenever that size changes, or the
 //! window takes touches on the old size's bounds.
@@ -34,14 +35,21 @@ impl WindowSurface {
         }
     }
 
-    /// Posts a buffer of `clear` to the surface where the one it holds is not `size` pixels large.
-    pub(super) fn fill(&mut self, size: [u32; 2], clear: valo::Color) {
+    /// Posts a buffer of `clear` to the surface where the one it holds is not `size` pixels large,
+    /// and answers whether the surface now holds a buffer of `size`.
+    pub(super) fn fill(&mut self, size: [u32; 2], clear: valo::Color) -> bool {
         if self.filled == Some(size) {
-            return;
+            return true;
         }
         match post_filled(&self.window, clear) {
-            Ok(posted) => self.filled = Some(posted),
-            Err(error) => crate::log::warn_to_log!("the window's surface took no buffer: {error}"),
+            Ok(posted) => {
+                self.filled = Some(posted);
+                posted == size
+            }
+            Err(error) => {
+                crate::log::warn_to_log!("the window's surface took no buffer: {error}");
+                false
+            }
         }
     }
 }

@@ -113,6 +113,7 @@ fn sign_ad_hoc(app: &Path, entitlements: Option<&Path>) -> Result<()> {
             identity: &SigningIdentity::AdHoc,
             hardened_runtime: false,
             entitlements,
+            preserve_entitlements: false,
             timestamp: false,
         },
     )
@@ -182,6 +183,7 @@ fn sign_for_development(
             identity: &SigningIdentity::Keychain(identity),
             hardened_runtime: false,
             entitlements: Some(&entitlements),
+            preserve_entitlements: false,
             timestamp: false,
         },
     )
