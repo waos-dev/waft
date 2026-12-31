@@ -931,14 +931,14 @@ mod tests {
 
         tracker.update_with_event(&mut app, &mouse_added(Offset::new(100.0, 100.0)), None);
         assert_eq!(
-            first.test_host().cursors(),
+            first.test_delegate().cursors(),
             [(0, SystemMouseCursorKind::Text)]
         );
 
         front.set_cursor(&mut app, SystemMouseCursors::CLICK.into());
         tracker.update_all_devices(&mut app);
         assert_eq!(
-            first.test_host().cursors(),
+            first.test_delegate().cursors(),
             [
                 (0, SystemMouseCursorKind::Text),
                 (0, SystemMouseCursorKind::Click)
@@ -949,7 +949,7 @@ mod tests {
 
         tracker.update_with_event(&mut app, &mouse_hover(Offset::new(10.0, 10.0)), None);
         assert_eq!(
-            first.test_host().cursors().last().unwrap().1,
+            first.test_delegate().cursors().last().unwrap().1,
             SystemMouseCursorKind::Basic,
             "over nothing, the fallback cursor"
         );
@@ -971,15 +971,15 @@ mod tests {
         });
         tracker.update_with_event(&mut app, &added, None);
         assert_eq!(
-            second.test_host().cursors(),
+            second.test_delegate().cursors(),
             [(0, SystemMouseCursorKind::Text)]
         );
-        assert!(first.test_host().cursors().is_empty());
+        assert!(first.test_delegate().cursors().is_empty());
 
         region.set_cursor(&mut app, SystemMouseCursors::CLICK.into());
         tracker.update_all_devices(&mut app);
         assert_eq!(
-            second.test_host().cursors().last(),
+            second.test_delegate().cursors().last(),
             Some(&(0, SystemMouseCursorKind::Click)),
             "a frame-triggered update has no event of its own; the device's last one names the view"
         );
@@ -1056,7 +1056,7 @@ mod tests {
         let tracker = tracker_for(&mut app);
         tracker.update_with_event(&mut app, &mouse_added(Offset::new(5.0, 5.0)), None);
         assert_eq!(
-            first.test_host().cursors(),
+            first.test_delegate().cursors(),
             [(0, SystemMouseCursorKind::Basic)]
         );
     }

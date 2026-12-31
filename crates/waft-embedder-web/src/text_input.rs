@@ -4,8 +4,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use waft_embedder::{
-    Matrix4, Offset, Rect, Size, TextEditingValue, TextInputAction, TextInputConfiguration,
-    TextInputType, TextRange, TextSelection, transform3,
+    Matrix4, Offset, Rect, Size, TextEditingValue, TextInputAction, TextInputClientId,
+    TextInputConfiguration, TextInputType, TextRange, TextSelection, transform3,
 };
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::Closure;
@@ -21,9 +21,12 @@ pub(crate) enum TextInputNotify {
     Action(TextInputAction),
 }
 
-pub(crate) type TextInputListener = Rc<dyn Fn(TextInputNotify)>;
+/// Hears what the user does in the field of the client named.
+pub(crate) type TextInputListener = Rc<dyn Fn(TextInputClientId, TextInputNotify)>;
 
-/// One active DOM editing session, Flutter's `DefaultTextEditingStrategy`.
+/// One client's DOM editing session, Flutter's `DefaultTextEditingStrategy`: a field of the
+/// client's own, whose listeners name the client in everything they report, so that what was typed
+/// or composed in it never passes for the next client's.
 pub(crate) struct WebTextInput {
     element: HtmlElement,
     document: Document,
@@ -42,6 +45,7 @@ pub(crate) struct WebTextInput {
 impl WebTextInput {
     pub(crate) fn start(
         document: &Document,
+        client: TextInputClientId,
         configuration: &TextInputConfiguration,
         notify: TextInputListener,
     ) -> WebTextInput {
@@ -67,7 +71,7 @@ impl WebTextInput {
             closures: Vec::new(),
             selection_change: None,
         };
-        input.bind(notify);
+        input.bind(Rc::new(move |event| notify(client, event)));
         let _ = input.element.focus();
         input
     }
@@ -83,8 +87,11 @@ impl WebTextInput {
         apply_configuration(&self.element, configuration);
     }
 
+    /// Ends the session: the field leaves the page, and reports nothing the browser says of it as
+    /// it does, such as the end of a composition.
     pub(crate) fn stop(&self) {
         self.closing.set(true);
+        self.suppress.set(true);
         if let Some(closure) = &self.selection_change {
             let _ = self.document.remove_event_listener_with_callback(
                 "selectionchange",
@@ -140,7 +147,7 @@ impl WebTextInput {
         let _ = style.set_property("height", &format!("{}px", (rect.height() / dpr).max(1.0)));
     }
 
-    fn bind(&mut self, notify: TextInputListener) {
+    fn bind(&mut self, notify: Rc<dyn Fn(TextInputNotify)>) {
         let change = change_handler(
             self.element.clone(),
             Rc::clone(&self.composing_text),
@@ -247,7 +254,7 @@ fn change_handler(
     composing_text: Rc<RefCell<Option<String>>>,
     last_editing_state: Rc<RefCell<Option<TextEditingValue>>>,
     suppress: Rc<Cell<bool>>,
-    notify: TextInputListener,
+    notify: Rc<dyn Fn(TextInputNotify)>,
 ) -> Rc<dyn Fn(web_sys::Event)> {
     Rc::new(move |_event: web_sys::Event| {
         if suppress.get() {

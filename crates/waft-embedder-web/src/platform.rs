@@ -9,8 +9,8 @@ use waft_embedder::{
     Brightness, Clipboard, Dispatcher, FileDialogs, HttpClient, ImageCodecFuture, Matrix4,
     NotificationActivation, Notifications, Offset, Opener, Platform, Rect, Screen, Screens,
     SignedDuration, Size, SnapshotDelegate, SystemMouseCursorKind, TargetPlatform,
-    TextEditingValue, TextInputConfiguration, TextInputHost, View, ViewFocusDirection,
-    ViewFocusState, ViewHost, ViewId, ViewMetrics, ViewRef,
+    TextEditingValue, TextInputClientId, TextInputConfiguration, TextInputHost, View, ViewDelegate,
+    ViewFocusDirection, ViewFocusState, ViewId, ViewMetrics, ViewRef,
 };
 use web_sys::HtmlCanvasElement;
 use web_time::Instant;
@@ -311,12 +311,14 @@ impl Screens for WebPlatform {
     }
 }
 
-/// The page's canvas's view, and its own host: the canvas shows its cursor, and the page's field
-/// edits its text (`text_input.rs`).
+/// The page's canvas's view, and its own delegate: the canvas shows its cursor, and the page's
+/// field edits its text (`text_input.rs`).
 pub struct WebView {
     canvas: HtmlCanvasElement,
     metrics: Cell<ViewMetrics>,
     gpu: RefCell<Gpu>,
+    /// The current client's editing session, from `TextInputHost::set_client` to
+    /// `TextInputHost::clear_client` or `TextInputHost::hide`.
     text_input: RefCell<Option<WebTextInput>>,
     notify_text_input: RefCell<Option<TextInputListener>>,
 }
@@ -374,12 +376,12 @@ impl View for WebView {
             .present(&waft_embedder::slices(&scene, |_| None).picture_with_room());
     }
 
-    fn host(&self) -> &dyn ViewHost {
+    fn delegate(&self) -> &dyn ViewDelegate {
         self
     }
 }
 
-impl ViewHost for WebView {
+impl ViewDelegate for WebView {
     fn text_input(&self) -> Option<&dyn TextInputHost> {
         Some(self)
     }
@@ -400,21 +402,15 @@ impl ViewHost for WebView {
 }
 
 impl WebView {
-    /// The field of a client configured with `configuration`, made and focused where the view has
-    /// none, else configured anew.
-    fn open_text_input(&self, configuration: &TextInputConfiguration) {
-        if let Some(input) = self.text_input.borrow().as_ref() {
-            input.apply_configuration(configuration);
-            input.set_dpr(self.metrics.get().device_pixel_ratio);
-            return;
-        }
+    /// A field of `client`'s own, configured with `configuration` and focused.
+    fn open_text_input(&self, client: TextInputClientId, configuration: &TextInputConfiguration) {
         let Some(document) = web_sys::window().and_then(|window| window.document()) else {
             return;
         };
         let Some(notify) = self.notify_text_input.borrow().clone() else {
             return;
         };
-        let input = WebTextInput::start(&document, configuration, notify);
+        let input = WebTextInput::start(&document, client, configuration, notify);
         input.set_dpr(self.metrics.get().device_pixel_ratio);
         *self.text_input.borrow_mut() = Some(input);
     }
@@ -427,15 +423,21 @@ impl WebView {
 }
 
 impl TextInputHost for WebView {
-    fn set_client(&self, configuration: &TextInputConfiguration) {
-        self.open_text_input(configuration);
+    /// The last client's session ends where the framework has not cleared it, as Flutter's web
+    /// engine stops editing when the client id changes.
+    fn set_client(&self, client: TextInputClientId, configuration: &TextInputConfiguration) {
+        self.close_text_input();
+        self.open_text_input(client, configuration);
     }
 
     /// The field has the focus since `set_client`, which is what shows the browser's keyboard.
     fn show(&self) {}
 
     fn update_config(&self, configuration: &TextInputConfiguration) {
-        self.open_text_input(configuration);
+        if let Some(input) = self.text_input.borrow().as_ref() {
+            input.apply_configuration(configuration);
+            input.set_dpr(self.metrics.get().device_pixel_ratio);
+        }
     }
 
     fn clear_client(&self) {

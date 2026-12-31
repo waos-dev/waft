@@ -12,6 +12,7 @@ use crate::{TextAffinity, TextPosition, TextRange};
 /// Dart's `TextSelection extends TextRange`: the range is [`range`](Self::range), and
 /// [`start`](Self::start) / [`end`](Self::end) are the normalized bounds.
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TextSelection {
     /// The offset at which the selection originates.
     ///

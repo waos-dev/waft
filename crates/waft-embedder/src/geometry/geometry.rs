@@ -28,6 +28,7 @@ use super::math::clamp_double;
 ///
 ///  * [`Size`], which represents a vector describing the size of a rectangle.
 #[derive(Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Offset {
     dx: f64,
     dy: f64,
@@ -389,6 +390,7 @@ impl fmt::Display for Offset {
 ///
 /// You can think of this as an [`Offset`] from the origin.
 #[derive(Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Size {
     width: f64,
     height: f64,
@@ -858,6 +860,7 @@ impl fmt::Display for Size {
 /// # assert_eq!(my_rect, Rect::from_ltwh(1.0, 2.0, 3.0, 4.0));
 /// ```
 #[derive(Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Rect {
     /// The offset of the left edge of this rectangle from the x axis.
     pub left: f64,

@@ -1,8 +1,8 @@
 //! An app adds a view on a composition layer of its own and controls it as Flutter's embedder
 //! controls a view: the view arrives carrying its request's id, draws into the layer, takes the
 //! metrics the app gives it, holds its frames while the app says it is out of sight, takes a tap the
-//! app forwards, asks what it asks of the system of the host the app gave it, hears the focus change
-//! the app reports, and goes when the app drops its handle.
+//! app forwards, asks what it asks of the system of the delegate the app gave it, hears the focus
+//! change the app reports, and goes when the app drops its handle.
 //!
 //! Its own binary, without the test harness: AppKit's event loop runs on the main thread only. It
 //! opens a window for a moment, and needs a login session's window server.
@@ -44,11 +44,11 @@ mod client {
     use objc2_core_foundation::{CGPoint, CGRect, CGSize};
     use objc2_quartz_core::CALayer;
     use waft_embedder::{
-        Canvas, CompositionLayer, Contact, EmbeddedView, EmbedderClient, Frame, KeyData, Matrix4,
-        Mutator, Offset, Paint, Placement, PlatformRef, PointerDeviceKind, PointerReport, Rect,
-        ReportedChange, RequestId, Scene, SceneBuilder, SystemMouseCursorKind, TextInputHost,
-        ViewConstraints, ViewEmbedder, ViewFocusDirection, ViewFocusEvent, ViewFocusState,
-        ViewHost, ViewId, ViewMetrics,
+        Canvas, CompositionLayer, Contact, EmbeddedViewHandle, EmbedderClient, Frame, KeyData,
+        Matrix4, Mutator, Offset, Paint, Placement, PlatformRef, PointerDeviceKind, PointerReport,
+        Rect, ReportedChange, RequestId, Scene, SceneBuilder, SystemMouseCursorKind, TextInputHost,
+        ViewConstraints, ViewDelegate, ViewFocusDirection, ViewFocusEvent, ViewFocusState, ViewId,
+        ViewMetrics,
     };
     use waft_embedder_winit::WinitPlatform;
 
@@ -91,12 +91,12 @@ mod client {
 
     /// What the added view asks of the system, recorded.
     #[derive(Default)]
-    struct RecordingHost {
+    struct RecordingDelegate {
         cursors: RefCell<Vec<(i64, SystemMouseCursorKind)>>,
         focus_requests: RefCell<Vec<(ViewFocusState, ViewFocusDirection)>>,
     }
 
-    impl ViewHost for RecordingHost {
+    impl ViewDelegate for RecordingDelegate {
         fn text_input(&self) -> Option<&dyn TextInputHost> {
             None
         }
@@ -122,9 +122,9 @@ mod client {
         parent: Retained<CALayer>,
         /// The added view's layer, which the app holds as long as the view draws into it.
         _layer: Arc<dyn CompositionLayer>,
-        host: Rc<RecordingHost>,
+        delegate: Rc<RecordingDelegate>,
         /// The added view's handle, which the app holds as long as the view is to live.
-        embedded: Option<EmbeddedView>,
+        embedded: Option<EmbeddedViewHandle>,
         added_request: RequestId,
         window_request: RequestId,
         added: Option<ViewId>,
@@ -137,14 +137,14 @@ mod client {
         pub(crate) fn new(platform: PlatformRef) -> AddingClient {
             let parent = layer_of_points(SIZE.map(|side| side / SCALE));
             let layer = place_layer_in(&platform, &parent);
-            let host = Rc::new(RecordingHost::default());
+            let delegate = Rc::new(RecordingDelegate::default());
             let embedded = platform
                 .view_embedder()
                 .expect("the macOS host embeds views")
                 .add_view(
                     &layer,
                     metrics(&platform, SIZE),
-                    Rc::clone(&host) as Rc<dyn ViewHost>,
+                    Rc::clone(&delegate) as Rc<dyn ViewDelegate>,
                     None,
                 )
                 .expect("the macOS host adds a view on a layer of its compositor's");
@@ -154,7 +154,7 @@ mod client {
                 platform,
                 parent,
                 _layer: layer,
-                host,
+                delegate,
                 embedded: Some(embedded),
                 added_request,
                 window_request,
@@ -165,13 +165,7 @@ mod client {
             }
         }
 
-        fn embedder(&self) -> &dyn ViewEmbedder {
-            self.platform
-                .view_embedder()
-                .expect("the macOS host embeds views")
-        }
-
-        fn embedded(&self) -> &EmbeddedView {
+        fn embedded(&self) -> &EmbeddedViewHandle {
             self.embedded
                 .as_ref()
                 .expect("the added view is not removed")
@@ -243,22 +237,23 @@ mod client {
         fn tap_once_back_in_sight(&mut self) {
             self.present_into_added();
             self.step = Step::Tapped;
-            self.embedder().send_pointer_reports(tap(self.added()));
+            self.embedded().send_pointer_reports(tap(self.added()));
         }
 
         /// The tap arrived: the view asks what it asks of the system, which reaches the app's
-        /// host, and the app reports the view focused.
+        /// delegate, and the app reports the view focused.
         fn focus_once_tapped(&mut self, reports: Vec<PointerReport>) {
             if reports != tap(self.added()) {
                 support::fail(TEST, &format!("the forwarded tap arrived as {reports:?}"));
             }
             let view = self.platform.view(self.added()).expect("the added view");
-            view.host()
+            view.delegate()
                 .activate_system_cursor(FORWARDED_MOUSE, SystemMouseCursorKind::Click);
-            view.host()
+            view.delegate()
                 .request_focus_change(ViewFocusState::Focused, ViewFocusDirection::Forward);
             self.step = Step::Focusing;
-            self.embedder().send_view_focus_event(focused(self.added()));
+            self.embedded()
+                .send_focus_event(ViewFocusState::Focused, ViewFocusDirection::Forward);
         }
 
         fn remove_once_focused(&mut self, event: ViewFocusEvent) {
@@ -278,12 +273,13 @@ mod client {
             if self.platform.view(self.added()).is_some() {
                 wrong.push("the platform lists the removed view");
             }
-            if *self.host.cursors.borrow() != [(FORWARDED_MOUSE, SystemMouseCursorKind::Click)] {
-                wrong.push("the added view's cursor did not reach the app's host");
+            if *self.delegate.cursors.borrow() != [(FORWARDED_MOUSE, SystemMouseCursorKind::Click)]
+            {
+                wrong.push("the added view's cursor did not reach the app's delegate");
             }
-            let focus_requests = self.host.focus_requests.borrow();
+            let focus_requests = self.delegate.focus_requests.borrow();
             if *focus_requests != [(ViewFocusState::Focused, ViewFocusDirection::Forward)] {
-                wrong.push("the added view's focus request did not reach the app's host");
+                wrong.push("the added view's focus request did not reach the app's delegate");
             }
             wrong
         }
@@ -358,14 +354,6 @@ mod client {
                 contact: Contact::default(),
             })
             .collect()
-    }
-
-    fn focused(view: ViewId) -> ViewFocusEvent {
-        ViewFocusEvent {
-            view_id: view,
-            state: ViewFocusState::Focused,
-            direction: ViewFocusDirection::Forward,
-        }
     }
 
     /// A scene with a square in it.

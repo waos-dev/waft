@@ -12,11 +12,10 @@
 //!    (`did_fail_view_request`). Asking returns a request id, never a view.
 //! 3. The app decides what a view shows from the view's initial data, in one place: a
 //!    [`MultiViewApp`]'s builder.
-//! 4. Everything about a view is reached from the view: its window (`View::window`), its host,
+//! 4. Everything about a view is reached from the view: its window (`View::window`), its delegate,
 //!    its metrics; inside its content, through `View::of` and `WindowScope::of`. An app that hosts
-//!    a view on its own layer gives it its metrics and sight through the view's handle
-//!    (`EmbeddedView`), which removes the view as it is dropped, and its input through the
-//!    `ViewEmbedder`, by the view's id, learned as it arrives.
+//!    a view on its own layer gives it its metrics, its sight and its input through the
+//!    view's handle (`EmbeddedViewHandle`), which removes the view as it is dropped.
 //!
 //! A [`MultiViewApp`] is what an app shows in each of its views, as a SwiftUI app's scenes are: its
 //! builder answers, for every view the platform hosts for the app, what goes in it, from what the
@@ -207,7 +206,7 @@ mod tests {
         WindowConfig,
     };
     use waft_test::{
-        MockCompositor, TestPlatform, TestView, TestViewHost, TestWindow, TestWindows,
+        MockCompositor, TestPlatform, TestView, TestViewDelegate, TestWindow, TestWindows,
     };
 
     use super::*;
@@ -350,7 +349,7 @@ mod tests {
             .add_view(
                 &layer,
                 metrics,
-                Rc::new(TestViewHost::default()),
+                Rc::new(TestViewDelegate::default()),
                 Some("prompt".to_owned()),
             )
             .expect("a view on the layer");

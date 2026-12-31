@@ -1953,6 +1953,9 @@ name = "glam"
 version = "0.30.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19fc433e8437a212d1b6f1e68c7824af3aed907da60afa994e7f542d18d12aa9"
+dependencies = [
+ "serde_core",
+]
 
 [[package]]
 name = "glob"
@@ -5309,6 +5312,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be891fbd446d9478a3f430c181ca274b45e59fba02c4430a13d460de1ae51dc0"
 dependencies = [
  "naga",
+ "serde",
  "valo-geometry",
  "valo-text",
  "wgpu",
@@ -5335,6 +5339,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aba63a0c101924b103937bcfac8abf22bbfa2343aa84f7f23dcfe39d057dea93"
 dependencies = [
  "glam",
+ "serde",
  "valo-pathops",
 ]
 

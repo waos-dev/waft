@@ -237,6 +237,7 @@ pub enum HapticFeedbackType {
 ///
 /// Flutter counterpart: `Brightness` (`dart:ui` `window.dart`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Brightness {
     /// The color is dark and will require a light text color to achieve readable
     /// contrast.
@@ -926,7 +927,7 @@ impl dyn Platform {
 }
 
 /// Flutter's `SystemChrome`: the system UI around the app as a whole. The overlays drawn over a
-/// view are its host's ([`ViewHost::system_bars`](crate::ViewHost::system_bars)).
+/// view are its delegate's ([`ViewDelegate::system_bars`](crate::ViewDelegate::system_bars)).
 pub trait SystemChrome {
     /// Describes the app in the host's application switcher (Flutter
     /// `SystemChrome.setApplicationSwitcherDescription`).

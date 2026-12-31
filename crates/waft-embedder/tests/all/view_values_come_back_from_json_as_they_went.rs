@@ -2,14 +2,22 @@
 //! that sends them between processes needs.
 
 use std::fmt::Debug;
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use waft_embedder::{
-    Contact, KeyData, KeyEventDeviceType, KeyEventType, PointerDeviceKind, PointerReport,
-    ReportedChange, ScreenId, SystemMouseCursorKind, TitleBarArea, ViewConstraints,
-    ViewFocusDirection, ViewFocusEvent, ViewFocusState, ViewId, ViewMetrics, ViewPadding,
+    AutofillConfiguration, Brightness, Contact, EditCommand, IconImage, KeyData,
+    KeyEventDeviceType, KeyEventType, LinuxWindowConfig, Locale, MacosTitleBar, MacosWindowConfig,
+    Matrix4, Offset, PointerDeviceKind, PointerReport, Rect, ReportedChange, ScreenId,
+    SelectionRect, Size, SmartDashesType, SmartQuotesType, SystemMouseCursorKind, TextAffinity,
+    TextCapitalization, TextDirection, TextEditingValue, TextInputAction, TextInputClientId,
+    TextInputConfiguration, TextInputType, TextRange, TextSelection, TitleBarAction, TitleBarArea,
+    ViewConstraints, ViewFocusDirection, ViewFocusEvent, ViewFocusState, ViewId, ViewMetrics,
+    ViewPadding, WindowBackground, WindowConfig, WindowLevel, WindowsIconResource, WindowsRelaunch,
+    WindowsWindowConfig,
 };
 
 fn through_json<T: Serialize + DeserializeOwned>(value: &T) -> T {
@@ -116,5 +124,104 @@ fn view_metrics_and_their_parts_come_back() {
             left_inset: 132.0,
             right_inset: 0.0,
         }),
+    });
+}
+
+fn an_edited_value() -> TextEditingValue {
+    TextEditingValue::new()
+        .text("naïve")
+        .selection(TextSelection::collapsed(3, TextAffinity::Upstream))
+        .composing(TextRange::new(1, 3))
+}
+
+#[test]
+fn a_client_an_editing_value_and_an_action_come_back() {
+    assert_comes_back(TextInputClientId(7));
+    assert_comes_back(an_edited_value());
+    assert_comes_back(TextInputAction::Search);
+}
+
+#[test]
+fn a_text_input_configuration_and_its_parts_come_back() {
+    assert_comes_back(TextInputType::NUMBER.signed(true).decimal(true));
+    assert_comes_back(SmartDashesType::Disabled);
+    assert_comes_back(SmartQuotesType::Enabled);
+    assert_comes_back(TextCapitalization::Sentences);
+    assert_comes_back(Locale::new("pt").country_code("BR"));
+    let autofill = AutofillConfiguration::new("email", vec!["email".to_owned()], an_edited_value())
+        .hint_text("you@example.com");
+    assert_comes_back(autofill.clone());
+    assert_comes_back(
+        TextInputConfiguration::builder()
+            .view_id(4)
+            .input_type(TextInputType::MULTILINE)
+            .obscure_text(true)
+            .action_label("Go")
+            .input_action(TextInputAction::Newline)
+            .text_capitalization(TextCapitalization::Words)
+            .keyboard_appearance(Brightness::Dark)
+            .autofill_configuration(autofill)
+            .allowed_mime_types(vec!["image/png".to_owned()])
+            .hint_locales(vec![Locale::new("ja")])
+            .build(),
+    );
+}
+
+#[test]
+fn a_text_input_geometry_comes_back() {
+    assert_comes_back(Offset::new(1.5, -2.0));
+    assert_comes_back(Size::new(30.0, 12.0));
+    assert_comes_back(Rect::from_ltwh(1.0, 2.0, 30.0, 12.0));
+    assert_comes_back(Matrix4::scale(2.0, 3.0));
+    assert_comes_back(SelectionRect::new(
+        7,
+        Rect::from_ltwh(4.0, 0.0, 8.0, 16.0),
+        TextDirection::Rtl,
+    ));
+}
+
+#[test]
+fn an_edit_command_comes_back() {
+    assert_comes_back(EditCommand::SelectAll);
+}
+
+#[test]
+fn a_window_config_and_its_parts_come_back() {
+    assert_comes_back(TitleBarAction::Maximize);
+    assert_comes_back(WindowConfig {
+        title: "Editor".to_owned(),
+        icon: Some(IconImage {
+            width: 1,
+            height: 1,
+            rgba: Arc::from([255, 0, 128, 255]),
+            template: true,
+        }),
+        size: [1200.0, 800.0],
+        position: Some([100.0, 80.0]),
+        decorations: true,
+        resizable: false,
+        level: WindowLevel::AlwaysOnTop,
+        all_desktops: true,
+        background: WindowBackground::Glass,
+        shadow: false,
+        visible: false,
+        macos: MacosWindowConfig {
+            title_bar: MacosTitleBar::Hidden { height: 38.0 },
+        },
+        windows: WindowsWindowConfig {
+            app_user_model_id: Some("dev.waos.app.editor".to_owned()),
+            relaunch: Some(WindowsRelaunch {
+                command: "waos --app editor".to_owned(),
+                display_name: "Editor".to_owned(),
+                icon: Some(WindowsIconResource {
+                    path: PathBuf::from("editor.ico"),
+                    index: 0,
+                }),
+            }),
+        },
+        linux: LinuxWindowConfig {
+            app_id: Some("dev.waos.app.editor".to_owned()),
+            activation_token: Some("tok-1".to_owned()),
+        },
     });
 }

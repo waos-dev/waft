@@ -8,8 +8,8 @@ use std::time::Duration;
 use crate::{
     AppExitReply, AppExitResponse, AppLifecycleState, ClipboardEvent, DragReport, EditCommand,
     Frame, KeyData, MenuId, NotificationActivation, OpenRequest, PointerReport,
-    ServiceExtensionCall, ServiceExtensionError, TextEditingValue, TextInputAction, TrayIconEvent,
-    TrayIconId, ViewFocusEvent, ViewId,
+    ServiceExtensionCall, ServiceExtensionError, TextEditingValue, TextInputAction,
+    TextInputClientId, TrayIconEvent, TrayIconId, ViewFocusEvent, ViewId,
 };
 
 /// Complete frames and typed view lifecycle notifications.
@@ -108,6 +108,10 @@ pub trait EmbedderClient {
 
     /// Flutter `PlatformDispatcher.onKeyData`.
     ///
+    /// It names no view, as Flutter's `FlutterKeyEvent` names none: the framework has one keyboard
+    /// for all its views, which records every press and release, and gives a key to its focus,
+    /// which [`view_focus_changed`](Self::view_focus_changed) moves between them.
+    ///
     /// Returns whether the framework handled the event; a host that shares the
     /// keyboard with other native components should not propagate a handled one.
     fn key_data(&mut self, data: KeyData) -> bool;
@@ -123,7 +127,7 @@ pub trait EmbedderClient {
     /// framework in advance whether it handles back at all, because the answer cannot
     /// cross its channel in time. This call answers on the spot instead; a host that cannot ask
     /// on the spot hears it in advance through
-    /// [`ViewHost::set_framework_handles_back`](crate::ViewHost::set_framework_handles_back).
+    /// [`ViewDelegate::set_framework_handles_back`](crate::ViewDelegate::set_framework_handles_back).
     fn pop_route(&mut self, view: ViewId) -> bool {
         let _ = view;
         false
@@ -205,19 +209,33 @@ pub trait EmbedderClient {
     /// event loop runs due `Timer`s itself; here the client advances its own clock.
     fn wake(&mut self, elapsed: Duration);
 
-    /// Flutter `TextInputClient.updateEditingValue`. The default drops it.
-    fn text_input_editing_value(&mut self, view: ViewId, value: TextEditingValue) {
-        let _ = (view, value);
+    /// Flutter `TextInputClient.updateEditingValue`, for the text field of `view` connected as
+    /// `client` ([`TextInputHost::set_client`](crate::TextInputHost::set_client)). The framework
+    /// drops it for a field no longer connected, or one in another view. The default drops it.
+    fn text_input_editing_value(
+        &mut self,
+        view: ViewId,
+        client: TextInputClientId,
+        value: TextEditingValue,
+    ) {
+        let _ = (view, client, value);
     }
 
-    /// Flutter `TextInputClient.performAction`. The default drops it.
-    fn text_input_action(&mut self, view: ViewId, action: TextInputAction) {
-        let _ = (view, action);
+    /// Flutter `TextInputClient.performAction`, for the text field of `view` connected as
+    /// `client`. The default drops it.
+    fn text_input_action(
+        &mut self,
+        view: ViewId,
+        client: TextInputClientId,
+        action: TextInputAction,
+    ) {
+        let _ = (view, client, action);
     }
 
-    /// Flutter `TextInputClient.connectionClosed`. The default drops it.
-    fn text_input_closed(&mut self, view: ViewId) {
-        let _ = view;
+    /// Flutter `TextInputClient.connectionClosed`, for the text field of `view` connected as
+    /// `client`. The default drops it.
+    fn text_input_closed(&mut self, view: ViewId, client: TextInputClientId) {
+        let _ = (view, client);
     }
 
     /// Flutter `SystemContextMenuClient.handleSystemHide`. The default drops it.

@@ -2982,7 +2982,7 @@ pub(crate) mod tests {
 
     use waft_embedder::{
         Matrix4, Rect, Size, SystemMouseCursorKind, TextEditingValue, TextInputConfiguration,
-        TextInputHost, ViewFocusDirection, ViewFocusState, ViewHost,
+        TextInputHost, ViewDelegate, ViewFocusDirection, ViewFocusState,
     };
     use waft_services::{KeyDownEvent, LogicalKeyboardKey, PhysicalKeyboardKey, ServicesBinding};
     use waft_test::TestPlatform;
@@ -2992,15 +2992,20 @@ pub(crate) mod tests {
     use crate::testing::{TargetPlatformVariant, WidgetTester, test_widgets, test_widgets_variant};
     use crate::widgets::basic::{Builder, SizedBox};
 
-    /// A view's host whose text input answers whether it edits keys itself, and whether it
+    /// A view's delegate whose text input answers whether it edits keys itself, and whether it
     /// provides Edit's commands.
-    struct EditingHost {
+    struct EditingDelegate {
         handles_editing_keys: bool,
         provides_edit_commands: bool,
     }
 
-    impl TextInputHost for EditingHost {
-        fn set_client(&self, _configuration: &TextInputConfiguration) {}
+    impl TextInputHost for EditingDelegate {
+        fn set_client(
+            &self,
+            _client: waft_embedder::TextInputClientId,
+            _configuration: &TextInputConfiguration,
+        ) {
+        }
 
         fn show(&self) {}
 
@@ -3027,7 +3032,7 @@ pub(crate) mod tests {
         }
     }
 
-    impl ViewHost for EditingHost {
+    impl ViewDelegate for EditingDelegate {
         fn text_input(&self) -> Option<&dyn TextInputHost> {
             Some(self)
         }
@@ -3041,8 +3046,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// A tester on a macOS host whose view's text input `host` answers for.
-    fn tester_on_mac_with(host: EditingHost) -> WidgetTester {
+    /// A tester on a macOS host whose view's text input `delegate` answers for.
+    fn tester_on_mac_with(delegate: EditingDelegate) -> WidgetTester {
         WidgetTester::with_view(
             TestPlatform::new().on(TargetPlatform::MacOS),
             waft_test::TestView::with_pixel_ratio(
@@ -3050,14 +3055,14 @@ pub(crate) mod tests {
                 WidgetTester::SIZE.height() * WidgetTester::DEVICE_PIXEL_RATIO,
                 WidgetTester::DEVICE_PIXEL_RATIO,
             )
-            .with_host(Rc::new(host)),
+            .with_delegate(Rc::new(delegate)),
         )
     }
 
     /// A tester over a macOS host that turns editing keys into edits itself, as Flutter's macOS
     /// and iOS embedders do.
     pub(crate) fn tester_whose_host_edits() -> WidgetTester {
-        tester_on_mac_with(EditingHost {
+        tester_on_mac_with(EditingDelegate {
             handles_editing_keys: true,
             provides_edit_commands: false,
         })
@@ -3066,7 +3071,7 @@ pub(crate) mod tests {
     /// A tester over a macOS host that reports plain keys and provides Edit's commands, as Waft's
     /// macOS host does with its Edit menu.
     pub(crate) fn tester_whose_host_provides_edit_commands() -> WidgetTester {
-        tester_on_mac_with(EditingHost {
+        tester_on_mac_with(EditingDelegate {
             handles_editing_keys: false,
             provides_edit_commands: true,
         })

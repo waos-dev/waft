@@ -26,8 +26,9 @@ use ndk::configuration::{Configuration, UiModeNight};
 use ndk::native_window::NativeWindow;
 use waft_embedder::{
     GestureSettings, RequestId, Scene, ScreenId, Size, SystemBars, SystemBarsBehavior,
-    SystemMouseCursorKind, SystemUiOverlayStyle, TextInputHost, View, ViewConstraints,
-    ViewFocusDirection, ViewFocusState, ViewHost, ViewId, ViewMetrics, ViewPadding, WindowRef,
+    SystemMouseCursorKind, SystemUiOverlayStyle, TextInputClientId, TextInputHost, View,
+    ViewConstraints, ViewDelegate, ViewFocusDirection, ViewFocusState, ViewId, ViewMetrics,
+    ViewPadding, WindowRef,
 };
 
 use crate::activity::{Activity, AttachedActivity};
@@ -205,9 +206,14 @@ impl AndroidView {
         self.activity.get()
     }
 
-    /// Android made `activity` for the view, with `configuration`: its keyboard types into the
-    /// view from now on, its window's bars are styled ([`Self::set_configuration`]) and hidden if
-    /// the framework hid them, the pointer over it is the framework's, and its task shows what the
+    /// The client whose field takes text in the view, if one does.
+    pub(crate) fn text_input_client(&self) -> Option<TextInputClientId> {
+        self.text_input.as_ref()?.client()
+    }
+
+    /// Android made `activity` for the view, with `configuration`: its window's bars are styled
+    /// ([`Self::set_configuration`]) and hidden if the framework hid them, the pointer over it is
+    /// the framework's, its text input is told where the field sits, and its task shows what the
     /// window has.
     pub(crate) fn attach(&self, activity: &Activity, configuration: Configuration) {
         self.activity.attach(activity);
@@ -217,7 +223,7 @@ impl AndroidView {
         }
         self.show_the_cursor();
         if let Some(text_input) = &self.text_input {
-            text_input.types_into(self.id);
+            text_input.place_field();
         }
         self.task.attach(activity);
     }
@@ -487,7 +493,7 @@ impl View for AndroidView {
         self.draw(&scene);
     }
 
-    fn host(&self) -> &dyn ViewHost {
+    fn delegate(&self) -> &dyn ViewDelegate {
         self
     }
 
@@ -505,10 +511,11 @@ impl View for AndroidView {
     }
 }
 
-/// The view is its own host, which takes text through the system's keyboards, styles the bars and
-/// the pointer over its activity's window and brings its task forward for the focus; it asks the
-/// framework about Back on the spot (`EmbedderClient::pop_route`), so it needs no word in advance.
-impl ViewHost for AndroidView {
+/// The view is its own delegate, which takes text through the system's keyboards, styles the bars
+/// and the pointer over its activity's window and brings its task forward for the focus; it asks
+/// the framework about Back on the spot (`EmbedderClient::pop_route`), so it needs no word in
+/// advance.
+impl ViewDelegate for AndroidView {
     fn text_input(&self) -> Option<&dyn TextInputHost> {
         self.text_input
             .as_ref()

@@ -2,8 +2,8 @@
 //!
 //! No call here calls the client: a frame asked for is the registry's to hold until the display
 //! link's tick draws it (`views.rs`, `host.rs`), a wake the main queue's (`wakes.rs`), and the rest
-//! acts at once. What one view asks of the system is that view's host's (`view.rs`); a system sheet
-//! the app opens, a document picker or the Open In menu, is presented from its parent view's
+//! acts at once. What one view asks of the system is that view's delegate's (`view.rs`); a system
+//! sheet the app opens, a document picker or the Open In menu, is presented from its parent view's
 //! controller, or the controller of a view in sight (`Views::presenter`).
 //!
 //! What macOS shares comes from `waft-embedder-apple`: Core Animation's compositor and `IOSurface`

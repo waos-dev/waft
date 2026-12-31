@@ -11,13 +11,17 @@
 //! update, where Flutter's macOS plugin, told to show a field already connected, leaves its input
 //! context active. So the input method stays on: winit drops any active composition when it is
 //! turned off and reports `Ime::Disabled`.
+//!
+//! A new client is another matter: the last one's composition is not its. The input method is
+//! turned off as a client's input ends, and what it still reports of a composition it was in the
+//! middle of is dropped (`discarding_composition`), so that no client gets another's text.
 
 use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Weak};
 
 use waft_embedder::{
-    Matrix4, Offset, Rect, Size, TextEditingValue, TextInputAction, TextInputConfiguration,
-    TextInputHost, TextInputType, transform3,
+    Matrix4, Offset, Rect, Size, TextEditingValue, TextInputAction, TextInputClientId,
+    TextInputConfiguration, TextInputHost, TextInputType, transform3,
 };
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{Ime, KeyEvent};
@@ -40,6 +44,9 @@ pub(crate) struct TextInput {
     /// The current client's, from `TextInputHost::set_client` to `TextInputHost::clear_client` or
     /// `TextInputHost::hide`; an unhandled key types into it.
     active: Cell<Option<ActiveTextInput>>,
+    /// Whether what the input method reports is still of the composition an input ended in the
+    /// middle of, which is no client's: until winit reports the input method off, or on again.
+    discarding_composition: Cell<bool>,
     /// The editing value as the framework last set it, and as the IME's events changed it since.
     editing_value: RefCell<TextEditingValue>,
     /// Where the input is in the view, for placing the IME's candidates.
@@ -55,6 +62,7 @@ impl TextInput {
         TextInput {
             window: RefCell::new(None),
             active: Cell::new(None),
+            discarding_composition: Cell::new(false),
             editing_value: RefCell::new(TextEditingValue::EMPTY),
             transform: RefCell::new(None),
             cursor_area: Cell::new(None),
@@ -71,13 +79,21 @@ impl TextInput {
         *self.window.borrow_mut() = Some(Arc::downgrade(window));
     }
 
-    /// What an IME event makes of the editing value; a new value is the last one from now on.
-    pub(crate) fn take_ime(&self, ime: &Ime) -> ImeOutcome {
-        let outcome = apply_ime(&self.editing_value.borrow(), ime);
-        if let ImeOutcome::Value(value) = &outcome {
-            *self.editing_value.borrow_mut() = value.clone();
+    /// The editing value an IME event makes of the active input's, for its client, which is the
+    /// last one from now on; none while no input is active, and for an event of a composition the
+    /// last input ended in the middle of.
+    pub(crate) fn take_ime(&self, ime: &Ime) -> Option<(TextInputClientId, TextEditingValue)> {
+        if self.discarding_composition.get() {
+            let ended = matches!(ime, Ime::Disabled | Ime::Enabled);
+            self.discarding_composition.set(!ended);
+            return None;
         }
-        outcome
+        let client = self.active.get()?.client;
+        let ImeOutcome::Value(value) = apply_ime(&self.editing_value.borrow(), ime) else {
+            return None;
+        };
+        *self.editing_value.borrow_mut() = value.clone();
+        Some((client, value))
     }
 
     /// What a key the framework did not handle does to the active input, with `modifiers` held:
@@ -88,8 +104,9 @@ impl TextInput {
         };
         match active.key_effect(&event.logical_key, event.text.as_deref(), modifiers) {
             TextInputKeyEffect::None => Typed::Nothing,
-            TextInputKeyEffect::Insert(text) => Typed::Edited(self.commit(&text)),
+            TextInputKeyEffect::Insert(text) => Typed::Edited(active.client, self.commit(&text)),
             TextInputKeyEffect::Enter { insert, action } => Typed::Entered {
+                client: active.client,
                 edited: insert.map(|text| self.commit(&text)),
                 action,
             },
@@ -129,10 +146,10 @@ impl TextInput {
 }
 
 impl TextInput {
-    /// Opens a client configured with `configuration` on the window's input method, its purpose a
-    /// password's where the text is obscured (`start_request`).
-    fn open(&self, configuration: &TextInputConfiguration) {
-        let active = ActiveTextInput::new(configuration);
+    /// Opens the input of `client` configured with `configuration` on the window's input method,
+    /// its purpose a password's where the text is obscured (`start_request`).
+    fn open(&self, client: TextInputClientId, configuration: &TextInputConfiguration) {
+        let active = ActiveTextInput::new(client, configuration);
         self.active.set(Some(active));
         self.request_input_method(active.purpose);
     }
@@ -149,9 +166,13 @@ impl TextInput {
         let _ = window.request_ime_update(request);
     }
 
-    /// Closes the client, and the window's input method with it.
+    /// Closes the active input, its composition with it, and turns the window's input method off.
     fn close(&self) {
         self.active.set(None);
+        let value = self.editing_value.replace(TextEditingValue::EMPTY);
+        if value.composing.is_valid() {
+            self.discarding_composition.set(true);
+        }
         if let Some(window) = self.window() {
             let _ = window.request_ime_update(ImeRequest::Disable);
         }
@@ -165,9 +186,13 @@ impl TextInputHost for TextInput {
         System::provides_edit_commands()
     }
 
-    /// Opens the new client on the window's input method.
-    fn set_client(&self, configuration: &TextInputConfiguration) {
-        self.open(configuration);
+    /// Opens the new client's input on the window's input method, the last client's closed first
+    /// where the framework has not cleared it.
+    fn set_client(&self, client: TextInputClientId, configuration: &TextInputConfiguration) {
+        if self.active.get().is_some() {
+            self.close();
+        }
+        self.open(client, configuration);
     }
 
     /// Asks the window's input method again for the current client.
@@ -178,7 +203,9 @@ impl TextInputHost for TextInput {
     }
 
     fn update_config(&self, configuration: &TextInputConfiguration) {
-        self.open(configuration);
+        if let Some(active) = self.active.get() {
+            self.open(active.client, configuration);
+        }
     }
 
     fn clear_client(&self) {
@@ -260,14 +287,17 @@ fn start_request(ime_on: bool, purpose: ImePurpose, cursor_area: Option<CursorAr
 /// The text input of a view's current client.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ActiveTextInput {
+    /// The client, which each edit and action reported for the input carries.
+    client: TextInputClientId,
     multiline: bool,
     input_action: TextInputAction,
     purpose: ImePurpose,
 }
 
 impl ActiveTextInput {
-    fn new(configuration: &TextInputConfiguration) -> Self {
+    fn new(client: TextInputClientId, configuration: &TextInputConfiguration) -> Self {
         ActiveTextInput {
+            client,
             // By kind alone, as Flutter's plugin compares the type's name: a number type's
             // flags do not make it a multiline one.
             multiline: configuration.input_type.index == TextInputType::MULTILINE.index,
@@ -308,15 +338,16 @@ impl ActiveTextInput {
     }
 }
 
-/// What a key did to the text being edited.
+/// What a key did to the text the current client edits.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Typed {
     Nothing,
-    /// The editing value with the key's text in.
-    Edited(TextEditingValue),
-    /// Enter: the value with its newline, in a multiline field that takes one, and the field's
-    /// action.
+    /// The client's editing value with the key's text in.
+    Edited(TextInputClientId, TextEditingValue),
+    /// Enter: the client's value with its newline, in a multiline field that takes one, and the
+    /// field's action.
     Entered {
+        client: TextInputClientId,
         edited: Option<TextEditingValue>,
         action: TextInputAction,
     },
@@ -337,8 +368,65 @@ enum TextInputKeyEffect {
 mod tests {
     use super::*;
 
+    const FIRST: TextInputClientId = TextInputClientId(1);
+    const SECOND: TextInputClientId = TextInputClientId(2);
+
+    /// A text input whose [`FIRST`] client is in the middle of composing `ni`.
+    fn composing_in_the_first_client() -> TextInput {
+        let text_input = TextInput::new();
+        text_input.set_client(FIRST, &TextInputConfiguration::default());
+        text_input.set_editing_state(&TextEditingValue::new());
+        let composed = text_input.take_ime(&Ime::Preedit("ni".into(), Some((2, 2))));
+        let (client, value) = composed.expect("the first client composes");
+        assert_eq!((client, value.text.as_str()), (FIRST, "ni"));
+        text_input
+    }
+
+    /// [`SECOND`] takes the input, its field holding `text`.
+    fn connect_second(text_input: &TextInput, text: &str) {
+        text_input.set_client(SECOND, &TextInputConfiguration::default());
+        text_input.set_editing_state(&TextEditingValue::new().text(text));
+    }
+
+    #[test]
+    fn a_composition_of_a_replaced_client_never_reaches_the_next_one() {
+        let text_input = composing_in_the_first_client();
+        connect_second(&text_input, "");
+        assert_eq!(text_input.take_ime(&Ime::Commit("你".into())), None);
+        assert_eq!(text_input.take_ime(&Ime::Disabled), None);
+    }
+
+    #[test]
+    fn a_composition_of_a_cleared_client_never_reaches_the_next_one() {
+        let text_input = composing_in_the_first_client();
+        text_input.clear_client();
+        connect_second(&text_input, "");
+        assert_eq!(text_input.take_ime(&Ime::Commit("你".into())), None);
+    }
+
+    #[test]
+    fn the_client_after_an_unfinished_composition_composes_its_own() {
+        let text_input = composing_in_the_first_client();
+        connect_second(&text_input, "");
+        text_input.take_ime(&Ime::Disabled);
+        text_input.take_ime(&Ime::Enabled);
+        let committed = text_input.take_ime(&Ime::Commit("好".into()));
+        let (client, value) = committed.expect("the second client takes its own text");
+        assert_eq!((client, value.text.as_str()), (SECOND, "好"));
+    }
+
+    #[test]
+    fn a_new_configuration_leaves_the_clients_composition_going() {
+        let text_input = composing_in_the_first_client();
+        text_input.update_config(&TextInputConfiguration::default());
+        let committed = text_input.take_ime(&Ime::Commit("你".into()));
+        let (client, value) = committed.expect("the client's composition goes on");
+        assert_eq!((client, value.text.as_str()), (FIRST, "你"));
+    }
+
     fn single_line() -> ActiveTextInput {
         ActiveTextInput {
+            client: FIRST,
             multiline: false,
             input_action: TextInputAction::Done,
             purpose: ImePurpose::Normal,
@@ -347,6 +435,7 @@ mod tests {
 
     fn multiline() -> ActiveTextInput {
         ActiveTextInput {
+            client: FIRST,
             multiline: true,
             input_action: TextInputAction::Newline,
             purpose: ImePurpose::Normal,

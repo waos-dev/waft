@@ -55,9 +55,9 @@ Only the app life cycle and the application exit of `ServicesBinding`, the hardw
   Reason: platform — there are no method channels; the host trait is the channel.
   Affect: on a host that does not implement those methods, `TextInputConnection::show` and the rest do nothing and no IME appears.
 
-- Change: the host delivers `updateEditingValue` / `performAction` / `connectionClosed` by calling `EmbedderClient`, and `Shell` forwards them to the `TextInput` singleton without a client id.
-  Reason: platform — the host trait is the channel, and one connection is attached at a time.
-  Affect: an inbound edit always lands on the currently attached client; a message meant for a connection that has just been replaced cannot be told apart and is applied to the new one.
+- Change: the host delivers `updateEditingValue` / `performAction` / `connectionClosed` by calling `EmbedderClient` with the field's view and its client id, and `TextInput` drops one whose view is not the field's as well as one whose client is not the current connection's, where Flutter's checks the client alone.
+  Reason: platform — the host trait is the channel, and an app may host views of its own, each with a text input of its own, whose client ids are small numbers one could guess of another.
+  Affect: what is sent for one view never lands on a field in another view.
 
 - Change: `performPrivateCommand` carries only the action string, and `insertContent`, `currentAutofillScope`, `didChangeInputControl` and `onFocusReceived` are absent from `TextInputClient`.
   Reason: platform — those payloads were method-channel maps, and no host sends them.
@@ -143,7 +143,7 @@ The key constants and the four tables are machine-written from the Dart, as Flut
 
 ## mouse_cursor.rs → mouse_cursor.dart
 
-- Change: a session's `activate` asks the host of the view the pointer is over (`ViewHost::activate_system_cursor`) for a `SystemMouseCursorKind`, and returns nothing.
+- Change: a session's `activate` asks the delegate of the view the pointer is over (`ViewDelegate::activate_system_cursor`) for a `SystemMouseCursorKind`, and returns nothing.
   Reason: platform — the host trait is the channel; there is no channel reply to await and nothing needs the string encoding.
   Affect: the cursor changes without waiting a frame, and a view with no host leaves the cursor as it was.
 
@@ -171,7 +171,7 @@ The key constants and the four tables are machine-written from the Dart, as Flut
 
 ## system_chrome.rs → system_chrome.dart
 
-- Change: the switcher description is a call on the host's `SystemChrome` capability and the overlay style one on the host of the view it is for, both completing in place and unable to fail.
+- Change: the switcher description is a call on the host's `SystemChrome` capability and the overlay style one on the delegate of the view it is for, both completing in place and unable to fail.
   Reason: platform — the host trait is the channel; there is no `Future` and no channel error.
   Affect: `Title` and `CupertinoApp` apply them mid-build, and the failure Dart's `onError` handler reports cannot happen.
 

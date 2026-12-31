@@ -488,6 +488,10 @@ pub(crate) trait NativeMenus {
     /// claims the key and hands it back to the menu bar later (`MenuBar::perform_key_equivalent`):
     /// macOS's. Main thread, inside the call that reports the key.
     fn keep_key_event(_key: &KeyData) {}
+
+    /// Offers `key`, claimed when it came and left unhandled since, to the system's menus:
+    /// macOS's kept-event redispatch (`ViewDelegate::redispatch_key`). Main thread.
+    fn redispatch_key(_key: &KeyData) {}
 }
 
 /// The system's way to open links and files in other apps.

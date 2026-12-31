@@ -4,7 +4,7 @@ description: How Waft separates the Flutter framework from platform hosts with d
 ---
 Waft splits cleanly into two layers so the entire framework runs unchanged in headless tests, on desktop and mobile OS hosts, in browsers, and inside WebAssembly runtimes like WaOS:
 
-1. **Embedder interface (`waft-embedder`)**: `dart:ui` modeled as Rust value types (`Offset`, `Size`, `Rect`, `Color`, `Shadow`, `RRect`, `Matrix4`) and host traits (`Platform`, `View`, `ViewHost`, `HttpClient`, `Clipboard`, `FileDialogs`, `Menus`, `Notifications`, `Compositor`, `Players`, `Cameras`). The framework depends only on `waft-embedder`, never on a concrete host crate.
+1. **Embedder interface (`waft-embedder`)**: `dart:ui` modeled as Rust value types (`Offset`, `Size`, `Rect`, `Color`, `Shadow`, `RRect`, `Matrix4`) and host traits (`Platform`, `View`, `ViewDelegate`, `HttpClient`, `Clipboard`, `FileDialogs`, `Menus`, `Notifications`, `Compositor`, `Players`, `Cameras`). The framework depends only on `waft-embedder`, never on a concrete host crate.
 2. **Framework (`waft-*`)**: a faithful Rust port of Flutter sitting above `waft-embedder` in strict crate order:
    `waft-embedder` → `waft-foundation` → `waft-scheduler` → `waft-gestures` → `waft-services` → `waft-painting` → `waft-rendering` → `waft-widgets` → `waft-winui` / `waft-cupertino` / `waft-material`. Lower crates never depend on higher crates.
 

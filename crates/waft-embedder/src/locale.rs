@@ -17,6 +17,7 @@ use std::fmt;
 ///
 ///  * `Localizations`, which provides localized resources to the widget tree.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Locale {
     /// The primary language subtag for the locale.
     ///

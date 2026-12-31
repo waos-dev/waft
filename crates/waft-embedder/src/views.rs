@@ -2,8 +2,9 @@
 //! window; this stable handle exposes its identity and current configuration.
 
 use crate::{
-    Matrix4, Rect, ScreenId, SelectionRect, Size, SystemMouseCursorKind, SystemUiOverlayStyle,
-    TextEditingValue, TextInputConfiguration,
+    ClipboardEvent, EditCommand, KeyData, KeyReply, Matrix4, Rect, ScreenId, SelectionRect, Size,
+    SystemMouseCursorKind, SystemUiOverlayStyle, TextEditingValue, TextInputAction,
+    TextInputClientId, TextInputConfiguration, ViewRef,
 };
 
 /// Opaque id for one [`View`] (`FlutterView.viewId`).
@@ -13,7 +14,7 @@ pub struct ViewId(pub u64);
 
 /// An event for the engine to communicate view focus changes to the app.
 /// Flutter counterpart: `ViewFocusEvent` in `dart:ui/platform_dispatcher.dart`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ViewFocusEvent {
     /// The ID of the view that experienced a focus change.
@@ -232,11 +233,11 @@ pub trait View: std::any::Any {
     /// [`physical_constraints`](ViewMetrics::physical_constraints): Flutter's
     /// `FlutterView.render(scene, size:)`. Where the constraints are tight it is the size they
     /// give; where they are loose it is the size of the view's content, which the host shows the
-    /// frame at and tells the view's host of ([`ViewHost::view_size_changed`]).
+    /// frame at and tells the view's delegate of ([`ViewDelegate::view_size_changed`]).
     fn present(&self, scene: std::sync::Arc<crate::Scene>, size: Size);
 
     /// What the view asks of the system: its input methods, its cursor and its focus.
-    fn host(&self) -> &dyn ViewHost;
+    fn delegate(&self) -> &dyn ViewDelegate;
 
     /// What whoever gave or asked for this view attached to it, such as which screen to show:
     /// what the app asked for it with ([`crate::Platform::request_view`]), or what an embedder
@@ -254,40 +255,43 @@ pub trait View: std::any::Any {
     /// The window this view is in, where the platform lets the app manage it, as `NSView.window`
     /// answers: every window on a desktop, whether the app asked for it or the platform gave it,
     /// such as WaOS's window around a program's view, every activity's task on Android, and every
-    /// window scene on an iPad that has more than one. `None` for a view in nothing the app may
-    /// manage: an iPhone's screen, a web page's element, a host app's view. Closing a view is its
-    /// window's: a view with none is not the app's to close, and its way out is to quit.
+    /// window scene on an iPad that has more than one, and the window a view the app added is in
+    /// where its delegate keeps one around it ([`ViewDelegate::window`]). `None` for a view in
+    /// nothing the app may manage: an iPhone's screen, a web page's element, a host app's view.
+    /// Closing a view is its window's: a view with none is not the app's to close, and its way out
+    /// is to quit.
     fn window(&self) -> Option<crate::WindowRef> {
         None
     }
 }
 
-/// What one view asks of the system, provided by whoever hosts the view: a window's view gets its
-/// window's. Chromium's `RenderWidgetHostView` and Android's `SurfaceControlViewHost` are this
-/// piece; where Flutter's embedders take the same requests on the platform as a whole, through
+/// What one view asks of the system, answered by whoever shows the view: a window's view gets its
+/// window's, and a view the app adds the one the app gives it ([`ViewEmbedder::add_view`]).
+/// Chromium's `RenderWidgetHostView` and Android's `SurfaceControlViewHost` are this piece; where
+/// Flutter's embedders take the same requests on the platform as a whole, through
 /// `SystemChannels.textInput`, `SystemChannels.mouseCursor`, `SystemChannels.platform` and
-/// `PlatformDispatcher.requestViewFocusChange`, here each view's own host takes them.
-pub trait ViewHost {
+/// `PlatformDispatcher.requestViewFocusChange`, here each view's own delegate takes them.
+pub trait ViewDelegate {
     /// The input methods that edit text in this view; none where it takes no text.
     fn text_input(&self) -> Option<&dyn TextInputHost>;
 
     /// Shows a system cursor for a pointing device over this view: Flutter's
-    /// `activateSystemCursor` message on `SystemChannels.mouseCursor`. A host with one cursor for
-    /// every view shows it wherever the pointer is.
+    /// `activateSystemCursor` message on `SystemChannels.mouseCursor`. A delegate with one cursor
+    /// for every view shows it wherever the pointer is.
     fn activate_system_cursor(&self, device: i64, kind: SystemMouseCursorKind);
 
     /// Flutter's `PlatformDispatcher.requestViewFocusChange` for this view: asks the system to move
-    /// the input focus to it, or away from it. A host whose system has no focus to move ignores
+    /// the input focus to it, or away from it. A delegate whose system has no focus to move ignores
     /// it. The view's window is not brought forward:
     /// [`HostWindow::activate`](crate::HostWindow::activate) does that.
     fn request_focus_change(&self, state: ViewFocusState, direction: ViewFocusDirection);
 
-    /// Informs the host of whether or not the framework will handle back events in this view
+    /// Informs the delegate of whether or not the framework will handle back events in this view
     /// (Flutter `SystemNavigator.setFrameworkHandlesBack`): whether a navigator in the view has a
-    /// route to pop. A host that hears Back only while the view said it handles it follows it, as
-    /// Android's predictive back does, or one whose view cannot answer a press on the spot.
+    /// route to pop. A delegate that hears Back only while the view said it handles it follows it,
+    /// as Android's predictive back does, or one whose view cannot answer a press on the spot.
     ///
-    /// The default drops it: a host that asks the app on the spot, through
+    /// The default drops it: a delegate whose host asks the app on the spot, through
     /// [`EmbedderClient::pop_route`](crate::EmbedderClient::pop_route), has the answer then and
     /// needs no notice in advance.
     fn set_framework_handles_back(&self, handles: bool) {
@@ -306,10 +310,43 @@ pub trait ViewHost {
     /// (`FlutterWindowsViewSizingDelegate::DidUpdateViewSize`), and Chromium a widget's delegate in
     /// auto-resize mode (`RenderWidgetHostDelegate::ResizeDueToAutoResize`).
     ///
-    /// The default drops it, for a host that gives its view tight constraints, whose frames are
+    /// The default drops it, for a delegate that gives its view tight constraints, whose frames are
     /// the size it gave.
     fn view_size_changed(&self, size: Size) {
         let _ = size;
+    }
+
+    /// The window the view is in, for a view whose delegate keeps one around it, as an app that
+    /// shows another's view in a window of its own does: the view answers it as its
+    /// [`View::window`], and the app reports the window's changes and its user's asking to close it
+    /// through the view's handle ([`EmbeddedViewHandle::window_changed`],
+    /// [`EmbeddedViewHandle::request_close`]).
+    ///
+    /// The window is one of the app's, wherever the system keeps it: while its view has the focus
+    /// the app is active, and while its view is in sight the app is visible, as with a window the
+    /// platform keeps. A view shown in one of the app's other windows answers that window, so that
+    /// the window's edit commands reach a field in the view.
+    ///
+    /// The view keeps its delegate, so a delegate must not keep a window that keeps the view's
+    /// [`EmbeddedViewHandle`]: the handle would never drop, and the view never be removed. Such a
+    /// delegate holds its window weakly.
+    ///
+    /// Not yet for a window the platform does not keep: popup menus, file dialogs over the window,
+    /// and drag and drop. The app does without them there, or shows its own.
+    ///
+    /// The default is none, for a delegate that shows the view in nothing the app may manage.
+    fn window(&self) -> Option<crate::WindowRef> {
+        None
+    }
+
+    /// Offers a key-down that the view claimed when it came and left unhandled since back to the
+    /// system that delivered it, such as its menu bar (`MenuBar::perform_key_equivalent`) or a
+    /// remote host's own menu bar: Chromium's `RedispatchKeyEvent`.
+    ///
+    /// The default drops it, for a delegate whose system has no menu bar or key-equivalent
+    /// redispatch.
+    fn redispatch_key(&self, key: &crate::KeyData) {
+        let _ = key;
     }
 }
 
@@ -351,9 +388,12 @@ pub enum SystemBarsBehavior {
 /// which a host whose input method keeps state by the field it edits, as UIKit does, gives a field
 /// of its own; [`update_config`](Self::update_config) changes the current one's configuration.
 pub trait TextInputHost {
-    /// Flutter `TextInput.setClient`: a new client, configured with `configuration`, has the
-    /// connection from now on. The keyboard shows only at [`show`](Self::show).
-    fn set_client(&self, configuration: &TextInputConfiguration);
+    /// Flutter `TextInput.setClient`: a new client, `client`, configured with `configuration`,
+    /// has the connection from now on. Each edit, action and closing the host reports for it
+    /// carries `client` (`EmbedderClient::text_input_editing_value` and the like), so the
+    /// framework drops those meant for a client it has since replaced. The keyboard shows only at
+    /// [`show`](Self::show).
+    fn set_client(&self, client: TextInputClientId, configuration: &TextInputConfiguration);
 
     /// Flutter `TextInput.show`: the input method shows for the current client.
     fn show(&self);
@@ -419,59 +459,55 @@ pub trait TextInputHost {
 }
 
 /// What the app uses to embed views of its own, as Flutter's embedder does: adding one on a layer
-/// it makes and places, which answers the view's handle ([`EmbeddedView`]), and handing any view
-/// input ([`Platform::view_embedder`](crate::Platform::view_embedder)).
+/// it makes and places ([`Platform::view_embedder`](crate::Platform::view_embedder)), which answers
+/// the view's handle ([`EmbeddedViewHandle`]). Everything the app does with the view afterwards,
+/// its input included, goes through that handle.
 pub trait ViewEmbedder {
     /// Flutter's `AddView`, for the app: asks for a view that draws into `layer`, which the app
     /// made with the platform's [`compositor`](crate::Platform::compositor), opaque or not, and
-    /// places itself, at `metrics`, asking what it asks of the system of `host`. Constraints in
-    /// `metrics` that are not tight leave the view's size to its content, within them, and `host`
-    /// hears it with each frame of a new size ([`ViewHost::view_size_changed`]). The view arrives
-    /// as a window's does, through `EmbedderClient::view_added`, carrying the handle's request id
-    /// ([`View::request_id`]) and `initial_data` ([`View::initial_data`]), which says what it is
-    /// for, as a window's does (`Platform::request_view`); it is in sight until the app says
-    /// otherwise ([`EmbeddedView::set_in_sight`]), its frames follow the screen its metrics name,
-    /// and it is removed when the handle is dropped. Refused at once, with
+    /// places itself, at `metrics`, asking what it asks of the system of `delegate`. Constraints in
+    /// `metrics` that are not tight leave the view's size to its content, within them, and
+    /// `delegate` hears it with each frame of a new size ([`ViewDelegate::view_size_changed`]). The
+    /// view arrives as a window's does, through `EmbedderClient::view_added`, carrying the handle's
+    /// request id ([`View::request_id`]) and `initial_data` ([`View::initial_data`]), which says
+    /// what it is for, as a window's does (`Platform::request_view`); it is in sight until the app
+    /// says otherwise ([`EmbeddedViewHandle::set_in_sight`]), its frames follow the screen its
+    /// metrics name, and it is removed when the handle is dropped. Refused at once, with
     /// [`ViewError::Unsupported`](crate::ViewError::Unsupported), where the host cannot draw a
     /// view into `layer`.
     fn add_view(
         &self,
         layer: &std::sync::Arc<dyn crate::CompositionLayer>,
         metrics: ViewMetrics,
-        host: std::rc::Rc<dyn ViewHost>,
+        delegate: std::rc::Rc<dyn ViewDelegate>,
         initial_data: Option<String>,
-    ) -> Result<EmbeddedView, crate::ViewError>;
-
-    /// Flutter's `SendPointerEvent`, for the app: what pointing devices did over any view, a
-    /// window's included, which the framework hears as it hears the host's own reports
-    /// (`EmbedderClient::pointer_reports`), through the one converter that numbers every pointer.
-    /// Each device of a forwarded stream (its mouse, trackpad and pen, and each touch from landing
-    /// to lifting) takes a device number no other stream uses, a random 64-bit one for now, since
-    /// the converter keeps one state per device number, a forwarding app's own host numbers its
-    /// devices as this one does, 0, 1, 2 upward, and two streams with no order between them would
-    /// mix their devices' states in one (native-surfaces decision 36).
-    fn send_pointer_reports(&self, reports: Vec<crate::PointerReport>);
-
-    /// Flutter's `SendViewFocusEvent`, for the app: a view's focus change, which the framework
-    /// hears as it hears the host's own (`EmbedderClient::view_focus_changed`), so that the keys
-    /// the host reports go where the framework's focus is.
-    fn send_view_focus_event(&self, event: ViewFocusEvent);
+    ) -> Result<EmbeddedViewHandle, crate::ViewError>;
 }
 
 /// A view the app added on a layer of its own ([`ViewEmbedder::add_view`]): the app gives it its
 /// metrics and says whether it is in sight, as only the app knows where it placed the layer, and
-/// the view lives as long as this handle: dropping it removes the view, as Flutter's embedder API
-/// removes one with `RemoveView` and Android's `SurfaceControlViewHost` with `release`.
-pub struct EmbeddedView {
+/// sends it the input it takes for it, all heard in the order sent. The view lives as long as this
+/// handle: dropping it removes the view, as Flutter's embedder API removes one with `RemoveView`
+/// and Android's `SurfaceControlViewHost` with `release`.
+pub struct EmbeddedViewHandle {
     request_id: crate::RequestId,
-    host: Box<dyn HostEmbeddedView>,
+    view: ViewRef,
+    backend: Box<dyn EmbeddedViewBackend>,
 }
 
-impl EmbeddedView {
-    /// The handle a host answers for a view the app added: the request the view arrives for, and
-    /// the host's side of the view, which the handle's calls reach.
-    pub fn new(request_id: crate::RequestId, host: Box<dyn HostEmbeddedView>) -> EmbeddedView {
-        EmbeddedView { request_id, host }
+impl EmbeddedViewHandle {
+    /// The handle a host answers for a view the app added: the request the view arrives for, the
+    /// view, and the host's side of it, which the handle's calls reach.
+    pub fn new(
+        request_id: crate::RequestId,
+        view: ViewRef,
+        backend: Box<dyn EmbeddedViewBackend>,
+    ) -> EmbeddedViewHandle {
+        EmbeddedViewHandle {
+            request_id,
+            view,
+            backend,
+        }
     }
 
     /// The request the view arrives for, as its [`View::request_id`], through
@@ -480,45 +516,183 @@ impl EmbeddedView {
         self.request_id
     }
 
+    /// The view, at once: what the window the app's delegate keeps around it answers as its
+    /// [`HostWindow::view`](crate::HostWindow::view). The framework hears of it later, through
+    /// `EmbedderClient::view_added`.
+    pub fn view(&self) -> ViewRef {
+        std::rc::Rc::clone(&self.view)
+    }
+
     /// Flutter's `SendWindowMetricsEvent`: the view takes `metrics`, which the framework hears of
     /// through `EmbedderClient::view_metrics_changed`.
     pub fn set_metrics(&self, metrics: ViewMetrics) {
-        self.host.set_metrics(metrics);
+        self.backend.set_metrics(metrics);
     }
 
     /// Whether the view is in sight, as only the app knows where it placed the view's layer: its
     /// frames are held while it is not, as a window's are while the window is minimized or
     /// occluded.
     pub fn set_in_sight(&self, in_sight: bool) {
-        self.host.set_in_sight(in_sight);
+        self.backend.set_in_sight(in_sight);
+    }
+
+    /// The window of the view's delegate ([`ViewDelegate::window`]) was minimized or restored,
+    /// became occluded or shown, went full screen or left it, or moved, and already answers how it
+    /// is now: the framework hears of it through `EmbedderClient::window_changed`, as of a window
+    /// the platform keeps. A resize is the view's new metrics alone
+    /// ([`set_metrics`](Self::set_metrics)).
+    pub fn window_changed(&self) {
+        self.backend.window_changed();
+    }
+
+    /// The user asked to close the window of the view's delegate ([`ViewDelegate::window`]),
+    /// through its close button or the system's Close command: the framework hears of it through
+    /// `EmbedderClient::view_close_requested`, and closes the window or keeps it open, as a window
+    /// the platform keeps.
+    pub fn request_close(&self) {
+        self.backend.request_close();
+    }
+
+    /// Flutter's `SendPointerEvent`, for the app: what pointing devices did over this view, which
+    /// the framework hears as it hears the host's own reports (`EmbedderClient::pointer_reports`),
+    /// through the one converter that numbers every pointer. Each report is sent for this view,
+    /// whatever [`view_id`](crate::PointerReport::view_id) it came with.
+    ///
+    /// Each device of a forwarded stream (its mouse, trackpad and pen, and each touch from landing
+    /// to lifting) takes a device number no other stream uses, a random 64-bit one for now, since
+    /// the converter keeps one state per device number, a forwarding app's own host numbers its
+    /// devices as this one does, 0, 1, 2 upward, and two streams with no order between them would
+    /// mix their devices' states in one (native-surfaces decision 36).
+    pub fn send_pointer_reports(&self, mut reports: Vec<crate::PointerReport>) {
+        let view_id = self.view.id();
+        for report in &mut reports {
+            report.view_id = view_id;
+        }
+        self.backend.send_pointer_reports(reports);
+    }
+
+    /// Flutter's `SendViewFocusEvent`, for the app: this view gained or lost the focus, which the
+    /// framework hears as it hears the host's own changes (`EmbedderClient::view_focus_changed`),
+    /// so that the keys sent afterwards go where the framework's focus is.
+    pub fn send_focus_event(&self, state: ViewFocusState, direction: ViewFocusDirection) {
+        self.backend.send_focus_event(state, direction);
+    }
+
+    /// Flutter's `SendKeyEvent`, for the app: a key event the app took for this view, which the
+    /// framework hears as it hears the host's own (`EmbedderClient::key_data`). `reply` hears
+    /// whether the framework handled it, as Flutter's `FlutterKeyEventCallback` does, once the
+    /// framework has: a key it left goes on to what the app's own system does with keys, its menus
+    /// or its input method.
+    ///
+    /// The framework has one keyboard for all its views and gives a key to its focus, whichever
+    /// view that is in: say that this view has the focus first
+    /// ([`send_focus_event`](Self::send_focus_event)). Send the release of every key whose press
+    /// was sent, even once the view lost the focus: until then the framework holds the key pressed.
+    pub fn send_key_data(&self, data: KeyData, reply: KeyReply) {
+        self.backend.send_key_data(data, reply);
+    }
+
+    /// Flutter's `TextInputClient.updateEditingValue`, for the app: the text field connected as
+    /// `client` through the view's text input, which the app gave ([`ViewDelegate::text_input`]),
+    /// takes `value`, as one the host's own input method edited
+    /// (`EmbedderClient::text_input_editing_value`). A `client` that is not this view's is
+    /// dropped, as in the two calls after this one.
+    pub fn send_text_input_editing_value(
+        &self,
+        client: TextInputClientId,
+        value: TextEditingValue,
+    ) {
+        self.backend.send_text_input_editing_value(client, value);
+    }
+
+    /// Flutter's `TextInputClient.performAction`, for the app: the user chose `action` in the
+    /// input method of the view's text input, for `client` (`EmbedderClient::text_input_action`).
+    pub fn send_text_input_action(&self, client: TextInputClientId, action: TextInputAction) {
+        self.backend.send_text_input_action(client, action);
+    }
+
+    /// Flutter's `TextInputClient.connectionClosed`, for the app: the input method of the view's
+    /// text input closed `client`'s connection (`EmbedderClient::text_input_closed`).
+    pub fn send_text_input_closed(&self, client: TextInputClientId) {
+        self.backend.send_text_input_closed(client);
+    }
+
+    /// The user copied, cut or pasted in the view through the app's own command, as through the
+    /// host's Edit menu (`EmbedderClient::clipboard_event`): for a view whose text input
+    /// [`provides_edit_commands`](TextInputHost::provides_edit_commands).
+    pub fn send_clipboard_event(&self, event: ClipboardEvent) {
+        self.backend.send_clipboard_event(event);
+    }
+
+    /// The user chose an edit command for the view through the app's own command, as through the
+    /// host's Edit menu (`EmbedderClient::edit_command`): for a view whose text input
+    /// [`provides_edit_commands`](TextInputHost::provides_edit_commands).
+    pub fn send_edit_command(&self, command: EditCommand) {
+        self.backend.send_edit_command(command);
     }
 }
 
-impl Drop for EmbeddedView {
+impl Drop for EmbeddedViewHandle {
     /// Flutter's `RemoveView`: the view lets go of its layer, and the framework hears of it
     /// through `EmbedderClient::view_removed`.
     fn drop(&mut self) {
-        self.host.remove();
+        self.backend.remove();
     }
 }
 
-impl std::fmt::Debug for EmbeddedView {
+impl std::fmt::Debug for EmbeddedViewHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("EmbeddedView")
+        f.debug_struct("EmbeddedViewHandle")
             .field("request_id", &self.request_id)
             .finish_non_exhaustive()
     }
 }
 
-/// The host's side of a view the app added, which its [`EmbeddedView`]'s calls reach. A host
+/// The host's side of a view the app added, which its [`EmbeddedViewHandle`]'s calls reach. A host
 /// implements it for the views it embeds, as it implements [`HostWindow`](crate::HostWindow) for
 /// its windows.
-pub trait HostEmbeddedView {
-    /// The view takes `metrics` ([`EmbeddedView::set_metrics`]).
+pub trait EmbeddedViewBackend {
+    /// The view takes `metrics` ([`EmbeddedViewHandle::set_metrics`]).
     fn set_metrics(&self, metrics: ViewMetrics);
 
-    /// The view is in sight or not ([`EmbeddedView::set_in_sight`]).
+    /// The view is in sight or not ([`EmbeddedViewHandle::set_in_sight`]).
     fn set_in_sight(&self, in_sight: bool);
+
+    /// The window of the view's delegate changed ([`EmbeddedViewHandle::window_changed`]).
+    fn window_changed(&self);
+
+    /// The user asked to close the window of the view's delegate
+    /// ([`EmbeddedViewHandle::request_close`]).
+    fn request_close(&self);
+
+    /// Pointing devices did `reports` over the view, whose id each report carries
+    /// ([`EmbeddedViewHandle::send_pointer_reports`]).
+    fn send_pointer_reports(&self, reports: Vec<crate::PointerReport>);
+
+    /// The view gained or lost the focus ([`EmbeddedViewHandle::send_focus_event`]).
+    fn send_focus_event(&self, state: ViewFocusState, direction: ViewFocusDirection);
+
+    /// The app took a key event for the view ([`EmbeddedViewHandle::send_key_data`]). It reaches
+    /// the client whether or not the view has the focus, so that no key stays pressed.
+    fn send_key_data(&self, data: KeyData, reply: KeyReply);
+
+    /// The view's text field connected as `client` takes `value`
+    /// ([`EmbeddedViewHandle::send_text_input_editing_value`]).
+    fn send_text_input_editing_value(&self, client: TextInputClientId, value: TextEditingValue);
+
+    /// The user chose `action` for the view's text field connected as `client`
+    /// ([`EmbeddedViewHandle::send_text_input_action`]).
+    fn send_text_input_action(&self, client: TextInputClientId, action: TextInputAction);
+
+    /// The input method closed `client`'s connection
+    /// ([`EmbeddedViewHandle::send_text_input_closed`]).
+    fn send_text_input_closed(&self, client: TextInputClientId);
+
+    /// The user copied, cut or pasted in the view ([`EmbeddedViewHandle::send_clipboard_event`]).
+    fn send_clipboard_event(&self, event: ClipboardEvent);
+
+    /// The user chose an edit command for the view ([`EmbeddedViewHandle::send_edit_command`]).
+    fn send_edit_command(&self, command: EditCommand);
 
     /// The view is removed, as its handle is dropped.
     fn remove(&self);

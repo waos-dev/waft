@@ -51,7 +51,7 @@ pub use test_text_field::{
 };
 pub use test_widgets_app::TestWidgetsApp;
 pub use tester::{TestVSync, WidgetTester};
-pub use text_input::TestTextInput;
+pub use text_input::{TestTextInput, send_editing_value, send_text_input_action};
 pub use waft_rendering::testing::{
     MoreOrLessEquals, PRECISION_ERROR_TOLERANCE, assert_f32_equals, assert_more_or_less_equals,
     assert_more_or_less_equals_within,

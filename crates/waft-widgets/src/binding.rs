@@ -38,7 +38,7 @@ use crate::framework::{
     KeyRef, Slot, Widget, WidgetKind, WidgetRef, downcast_widget,
 };
 use crate::multi_view_app::MultiViewApp;
-use crate::view::View;
+use crate::view::{View, in_same_window, view_containing};
 use crate::widgets::actions::{Actions, Intent};
 use crate::widgets::focus_manager::{FocusManager, debug_describe_focus_tree};
 use crate::widgets::platform_menu_bar::{DefaultPlatformMenuDelegate, PlatformMenuDelegateRef};
@@ -719,11 +719,15 @@ impl WidgetsBinding {
         callbacks.on_drag = Some(Rc::new(|app, report| {
             WidgetsBinding::instance(app).handle_drag(app, &report)
         }));
-        callbacks.on_clipboard_event = Some(Rc::new(|app, _view, event| {
-            WidgetsBinding::instance(app).handle_clipboard_event(app, event)
+        callbacks.on_clipboard_event = Some(Rc::new(|app, view, event| {
+            if edit_commands_reach_primary_focus(app, view) {
+                WidgetsBinding::instance(app).handle_clipboard_event(app, event);
+            }
         }));
-        callbacks.on_edit_command = Some(Rc::new(|app, _view, command| {
-            WidgetsBinding::instance(app).handle_edit_command(app, command)
+        callbacks.on_edit_command = Some(Rc::new(|app, view, command| {
+            if edit_commands_reach_primary_focus(app, view) {
+                WidgetsBinding::instance(app).handle_edit_command(app, command);
+            }
         }));
         callbacks.on_tray_icon_event = Some(Rc::new(|app, icon, event| {
             WidgetsBinding::instance(app).handle_tray_icon_event(app, icon, event)
@@ -1240,6 +1244,25 @@ fn intent_for_edit_command(command: EditCommand) -> Box<dyn Intent> {
         }
         EditCommand::Delete => Box::new(DeleteCharacterIntent::new(true)),
     }
+}
+
+/// Whether an edit command the host sends to `view` is for the primary focus: a focus in `view`'s
+/// window, since a host's menu names the window's own view whichever of its views has the focus,
+/// or one in a tree with no [`View`]. One for another window, which the focus left before the
+/// command came, is for nothing.
+fn edit_commands_reach_primary_focus(app: &mut App, view: ViewId) -> bool {
+    let focus = FocusManager::instance(app).primary_focus(app);
+    let Some(context) = focus.and_then(|focus| focus.context(app)) else {
+        return false;
+    };
+    let Some(focused) = view_containing(app, context) else {
+        return true;
+    };
+    focused.id() == view
+        || app
+            .platform()
+            .view(view)
+            .is_some_and(|target| in_same_window(&focused, &target))
 }
 
 fn intent_for_clipboard_event(event: &ClipboardEvent) -> Box<dyn Intent> {

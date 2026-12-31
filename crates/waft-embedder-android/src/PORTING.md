@@ -63,8 +63,8 @@ Host implementation. Flutter analogue: the engine's Android embedder under
   Affect: an app built by waft-cli opens the keyboard for a focused field and is typed into; under the bare `NativeActivity` no keyboard opens and a field stays empty.
 
 - Change: the keyboard connects again where the field's configuration changed or the framework replaced its text or composing region, as for an `EditText` whose text is set; Flutter's plugin connects it again at each new client and where the framework changed the composing text.
-  Reason: platform — `start` is the attach, the show and the configuration update at once, so a new client is told by what changed.
-  Affect: moving from one field to another with the same configuration and the same text keeps the keyboard's state, such as its shift.
+  Reason: platform — `start` is the attach, the show and the configuration update at once, so a configuration update is told by what changed.
+  Affect: a field whose configuration changes while the keyboard is up has the keyboard connect again.
 
 - Change: a keyboard that asks for them (`requestCursorUpdates`) is told where the caret and the composing text are on the screen, the composing text's one rect as each of its characters', and nothing of either once it is scrolled out of the field; Flutter's plugin answers with the selection and the composing text alone, without a place.
   Reason: design — the framework already tells every host both rects and the field's transform, and `CursorAnchorInfo` takes them.
@@ -78,7 +78,7 @@ Host implementation. Flutter analogue: the engine's Android embedder under
 
 ## chrome.rs / view.rs → the Android embedder's `PlatformPlugin`
 
-- Change: the system bars' style, and whether they hide, are the view's (`SystemBars::set_overlay_style`, `hide`, `show`, from `ViewHost::system_bars`), applied to its activity's window and again to each activity Android makes for the view, and the app's switcher description is what every view's task shows where its window has no title of its own; Flutter's plugin styles its one activity's window and applies its style again as the activity resumes.
+- Change: the system bars' style, and whether they hide, are the view's (`SystemBars::set_overlay_style`, `hide`, `show`, from `ViewDelegate::system_bars`), applied to its activity's window and again to each activity Android makes for the view, and the app's switcher description is what every view's task shows where its window has no title of its own; Flutter's plugin styles its one activity's window and applies its style again as the activity resumes.
   Reason: platform — each activity's window has its own bars, and each task its own card.
   Affect: two tasks of one app keep their own bars' style and their own card.
 
@@ -213,7 +213,7 @@ Host implementation. Flutter analogue: the engine's Android embedder under
 - Haptics. Trigger: an app that needs them, which is Java code of the activity's own, as Flutter's is.
 - The framework's key events, Android's keys mapped to Flutter's: until then every key but back is left to the text input view, which types it into the field that takes text, deleting, moving the caret and acting on enter as Flutter's framework would, and to the system, which sets the volume. Trigger: a shortcut, such as select all, or an app that reads keys on Android.
 - The keyboard's own cut, copy, paste and select all, the images it commits, autofill, hint locales and the delta model, which Flutter's text input plugin takes. Trigger: an app that needs one.
-- The predictive back gesture, with its peek animation, whose registration (`OnBackInvokedCallback`) `ViewHost::set_framework_handles_back` would drive; the host asks `pop_route(view)` on the spot, so it drops that notice. Trigger: a Java activity that registers with the system's back callback; the plain back button already pops.
+- The predictive back gesture, with its peek animation, whose registration (`OnBackInvokedCallback`) `ViewDelegate::set_framework_handles_back` would drive; the host asks `pop_route(view)` on the spot, so it drops that notice. Trigger: a Java activity that registers with the system's back callback; the plain back button already pops.
 - Deep links, which Flutter carries beside the back button. Trigger: an app that opens on a route the system names.
 - A window moved and sized by the app, and whether one is occluded, as Android's desktop windowing would allow. Trigger: an app that manages its windows on Android in desktop windowing.
 

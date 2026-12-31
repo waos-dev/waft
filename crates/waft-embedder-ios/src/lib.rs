@@ -106,7 +106,9 @@ pub mod test_support {
     use objc2::{MainThreadMarker, msg_send, sel};
     use objc2_foundation::{NSRange, NSString};
     use objc2_ui_kit::{UIKeyInput, UIPasteboard, UITextInput};
-    use waft_embedder::{TextEditingValue, TextInputAction, TextInputConfiguration, ViewId};
+    use waft_embedder::{
+        TextEditingValue, TextInputAction, TextInputClientId, TextInputConfiguration, ViewId,
+    };
 
     use crate::host::{HostEvent, take_waiting};
     use crate::text_input::field::WaftTextField;
@@ -120,13 +122,17 @@ pub mod test_support {
         Closed,
     }
 
-    /// A field of the view numbered 0, in no view.
+    /// A field of client 0 of the view numbered 0, in no `UIView`.
     pub struct Field(Retained<WaftTextField>);
 
     impl Field {
         pub fn new(main_thread: MainThreadMarker) -> Field {
             take_waiting();
-            Field(WaftTextField::new(main_thread, ViewId(0)))
+            Field(WaftTextField::new(
+                main_thread,
+                ViewId(0),
+                TextInputClientId(0),
+            ))
         }
 
         /// The field as a new client's, configured with `configuration`.
@@ -250,9 +256,9 @@ pub mod test_support {
         take_waiting()
             .into_iter()
             .filter_map(|event| match event {
-                HostEvent::TextEdited(_, value) => Some(Heard::Edited(value)),
-                HostEvent::TextInputAction(_, action) => Some(Heard::Action(action)),
-                HostEvent::TextInputClosed(_) => Some(Heard::Closed),
+                HostEvent::TextEdited(.., value) => Some(Heard::Edited(value)),
+                HostEvent::TextInputAction(.., action) => Some(Heard::Action(action)),
+                HostEvent::TextInputClosed(..) => Some(Heard::Closed),
                 _ => None,
             })
             .collect()

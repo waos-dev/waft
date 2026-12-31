@@ -1,5 +1,5 @@
 //! Test scaffolding: a [`TestPlatform`] to run an `App` on, a [`TestView`] for it to draw
-//! into, whose [`TestViewHost`] records what it asks of the system, a [`MockClipboard`] for it to copy to and paste from, the system's menus
+//! into, whose [`TestViewDelegate`] records what it asks of the system, a [`MockClipboard`] for it to copy to and paste from, the system's menus
 //! ([`MockMenuBar`], [`MockPopupMenus`], [`MockDockMenu`], [`MockTrayIcons`]) for it to set and
 //! choose in, file dialogs ([`MockFileDialogs`], with [`MemoryFile`] and [`MemoryFolder`])
 //! for it to open and save through, a hardware buffer allocator ([`MockHardwareBufferAllocator`]) for it to allocate buffers with,
@@ -41,7 +41,7 @@ mod platform;
 mod png_bytes;
 mod time_zone;
 mod view;
-mod view_host;
+mod view_delegate;
 mod windows;
 
 pub use caption_style::MockCaptionSettings;
@@ -63,10 +63,10 @@ pub use notifications::MockNotifications;
 #[cfg(debug_assertions)]
 pub use objects::{ObjectSnapshot, assert_no_new_objects, object_snapshot};
 pub use opener::{MockOpener, Opened};
-pub use platform::{TestDispatcher, TestPlatform};
+pub use platform::{TestDispatcher, TestPlatform, ViewEmbedderCall};
 pub use png_bytes::encode_png;
 pub use time_zone::TestTimeZone;
 pub use view::{IMPLICIT_VIEW_ID, MetricsListener, TestView};
-pub use view_host::{BarsShown, TestViewHost, TextInputCall};
+pub use view_delegate::{BarsShown, TestViewDelegate, TextInputCall};
 pub use waft_embedder::TestFontSource;
 pub use windows::{TestWindow, TestWindows};

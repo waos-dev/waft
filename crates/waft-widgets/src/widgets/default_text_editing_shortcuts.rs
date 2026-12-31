@@ -105,11 +105,11 @@ impl DefaultTextEditingShortcuts {
 
     /// The shortcuts the platform handles itself, which the framework must hand back to it
     /// (Dart's `_getDisablingShortcut`): the table for this host, for whether the view's text
-    /// input edits keys itself, and for whether its host provides Edit's commands.
+    /// input edits keys itself, and for whether its delegate provides Edit's commands.
     fn get_disabling_shortcut(app: &mut App, context: BuildContext) -> Option<ShortcutMap> {
         let platform = app.platform().target_platform();
         let view = crate::view::View::maybe_of(app, context);
-        let text_input = view.as_ref().and_then(|view| view.host().text_input());
+        let text_input = view.as_ref().and_then(|view| view.delegate().text_input());
         let host_edits = text_input.is_some_and(|input| input.handles_editing_keys());
         let host_commands = text_input.is_some_and(|input| input.provides_edit_commands());
         let mut shortcuts = disabling_shortcuts_for(platform, host_edits);

@@ -1,5 +1,5 @@
 //! The system cursors as winit shows them, on the window of the view whose host is asked for one
-//! (`view_host.rs`).
+//! (`view_delegate.rs`).
 
 use waft_embedder::SystemMouseCursorKind;
 use winit::cursor::CursorIcon;

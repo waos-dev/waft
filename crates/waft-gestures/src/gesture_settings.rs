@@ -63,13 +63,13 @@ impl Display for DeviceGestureSettings {
 #[cfg(test)]
 mod tests {
     use waft_embedder::{
-        GestureSettings, SystemMouseCursorKind, TextInputHost, View, ViewFocusDirection,
-        ViewFocusState, ViewHost, ViewId, ViewMetrics,
+        GestureSettings, SystemMouseCursorKind, TextInputHost, View, ViewDelegate,
+        ViewFocusDirection, ViewFocusState, ViewId, ViewMetrics,
     };
 
     use super::DeviceGestureSettings;
 
-    /// A view with gesture settings, its own host, which takes nothing.
+    /// A view with gesture settings, its own delegate, which takes nothing.
     struct SettingsView {
         metrics: ViewMetrics,
         gesture_settings: GestureSettings,
@@ -95,12 +95,12 @@ mod tests {
         ) {
         }
 
-        fn host(&self) -> &dyn ViewHost {
+        fn delegate(&self) -> &dyn ViewDelegate {
             self
         }
     }
 
-    impl ViewHost for SettingsView {
+    impl ViewDelegate for SettingsView {
         fn text_input(&self) -> Option<&dyn TextInputHost> {
             None
         }

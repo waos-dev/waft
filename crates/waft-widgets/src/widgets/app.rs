@@ -1335,8 +1335,8 @@ impl WidgetsAppState {
 
     /// The default value for [`WidgetsApp::on_navigation_notification`].
     ///
-    /// Does nothing and stops bubbling if the app is detached. Otherwise, updates the host of the
-    /// view the app is in with [`NavigationNotification::can_handle_pop`] and stops bubbling.
+    /// Does nothing and stops bubbling if the app is detached. Otherwise, updates the delegate of
+    /// the view the app is in with [`NavigationNotification::can_handle_pop`] and stops bubbling.
     fn default_on_navigation_notification(
         self: Handle<Self>,
         app: &mut App,
@@ -1354,7 +1354,7 @@ impl WidgetsAppState {
                 | AppLifecycleState::Paused,
             ) => {
                 if let Some(view) = self.view(app) {
-                    view.host()
+                    view.delegate()
                         .set_framework_handles_back(notification.can_handle_pop);
                 }
                 true
@@ -2157,9 +2157,9 @@ mod tests {
         });
     }
 
-    /// Every value the app told `view`'s host of whether it handles back, in order.
+    /// Every value the app told `view`'s delegate of whether it handles back, in order.
     fn framework_handles_backs(view: &TestView) -> Vec<bool> {
-        view.test_host().framework_handles_back()
+        view.test_delegate().framework_handles_back()
     }
 
     /// Flutter's app_test.dart, "WidgetsApp calls setFrameworkHandlesBack only when app is
@@ -2307,7 +2307,7 @@ mod tests {
     }
 
     /// Back in one of two views, each with its app, pops that view's navigator alone, and each
-    /// view's host hears of its own navigator.
+    /// view's delegate hears of its own navigator.
     #[test]
     fn back_in_one_view_pops_that_views_navigator_and_its_host_hears_of_it() {
         let views = [ViewId(0), ViewId(1)]

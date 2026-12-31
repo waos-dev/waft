@@ -137,6 +137,7 @@ pub struct ShortcutModifiers {
 
 /// An image a menu item or a tray icon shows: RGBA pixels, row by row.
 #[derive(Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct IconImage {
     pub width: u32,
     pub height: u32,
@@ -188,6 +189,7 @@ pub enum ProvidedItem {
 /// An edit command of a provided item, sent to the focused view: Flutter's text editing intents
 /// for undo, redo, select all and delete.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum EditCommand {
     Undo,
     Redo,

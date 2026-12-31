@@ -15,7 +15,7 @@ use waft_rendering::{RenderBox, RenderEditable, RenderHandle};
 use waft_scheduler::SchedulerBinding;
 use waft_services::{
     HardwareKeyboard, KeyDownEvent, KeyEvent, KeyUpEvent, LogicalKeyboardKey as Key,
-    PhysicalKeyboardKey as Physical, TextEditingValue, TextInput, TextSelectionDelegate,
+    PhysicalKeyboardKey as Physical, TextEditingValue, TextSelectionDelegate,
 };
 use waft_test::{IMPLICIT_VIEW_ID, MockClipboard, TestPlatform, TestView};
 use waft_widgets::*;
@@ -109,9 +109,7 @@ impl Fixture {
         let value = TextEditingValue::new()
             .text(text)
             .selection(TextSelection::collapsed(caret, TextAffinity::Downstream));
-        let mut app = self.cell.borrow_mut();
-        TextInput::instance(&mut app).update_editing_value(&mut app, value);
-        drop(app);
+        testing::send_editing_value(&mut self.cell.borrow_mut(), value);
         self.cell.checkpoint();
         self.pump();
     }

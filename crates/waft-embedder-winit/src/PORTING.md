@@ -10,7 +10,8 @@ Embedder implementation references: Flutter's C++ engine under `flutter/engine/s
 - os/macos/app_delegate.rs, quitting → the macOS embedder's `FlutterAppDelegate`, which asks the framework before the app quits
 - launch.rs, os/macos/event_loop.rs → a Flutter macOS app's launch, which comes forward or stays behind as macOS launched it
 - views.rs, main_loop/views.rs, main_loop/windows.rs → the embedder API's `AddView`, `SendWindowMetricsEvent` and `RemoveView`, which a window's code calls for its view as the window opens, resizes or changes screen, and closes
-- platform.rs, app_requests.rs, main_loop/views.rs → the embedder API's `AddView`, `SendWindowMetricsEvent`, `RemoveView`, `SendPointerEvent` and `SendViewFocusEvent` for a view the app adds on a composition layer of its own, through the view embedder macOS gives, served on a turn of the loop by the calls a window's code makes for its view
+- platform.rs, app_requests.rs, main_loop/views.rs → the embedder API's `AddView`, `SendWindowMetricsEvent`, `RemoveView`, `SendPointerEvent`, `SendViewFocusEvent` and `SendKeyEvent`, the text input channel's messages, and a window's change and close request, for a view the app adds on a composition layer of its own, through the view embedder macOS gives, served on a turn of the loop by the calls a window's code makes for its view; a key's reply the loop never serves answers not handled as it is dropped
+- text_input.rs, main_loop/input.rs → the macOS `FlutterTextInputPlugin`'s `clientID`: each edit and action of a view's input method carries the client whose input it is, and what it still reports of a composition the framework ended with its client is dropped, as `NSTextInputContext`'s `discardMarkedText` drops it
 - main_loop/windows.rs → the engine's window close request, which goes to the framework and closes nothing until the framework closes the window
 - views.rs, main_loop/views.rs, view.rs, rasterizer.rs → the shell's surfaces (`Shell::OnPlatformViewCreated`, `OnPlatformViewDestroyed`): the view stays while the system has taken its surface, and each surface given gets the view's last scene, as Flutter's rasterizer keeps each view's last layer tree, and a frame
 - touch.rs → the iOS embedder's touches, one pointer per finger, added before its down and removed after its up, each numbered apart from the mouse and the trackpad, as the Windows embedder numbers its touches, and a pen a stylus, as the iOS and Windows embedders report it, hovering where the system reports it near the screen
@@ -20,13 +21,17 @@ Embedder implementation references: Flutter's C++ engine under `flutter/engine/s
 
 ## lib.rs / main_loop/
 
-- Change: the app gives metrics, sight and removal only to a view it added, through the handle `add_view` answers, where Flutter's embedder API takes them for any view's id.
+- Change: the app gives metrics, sight, removal, its window's changes, text input and edit commands only to a view it added, through the handle `add_view` answers, where Flutter's embedder API takes them for any view's id, so each reaches the view before its removal.
   Reason: platform — a window's view takes its size, its sight and its end from its window, which the host holds.
   Affect: an app has no call to resize or remove a window's view, and an added view lives as long as its handle.
 
 - Change: the app says whether a view it added is in sight, and the host holds the view's frames while it is not, where Flutter's embedder API has no such call and an embedder stops its own vsync for what nobody sees.
   Reason: platform — only the app knows where it placed the view's layer and whether anything shows it, as only a window's code knows its window is minimized or covered.
   Affect: a view the app hides draws nothing until the app says it is in sight again, and one it never hides draws at its screen's refresh.
+
+- Change: an application counts as active while a view it added has the focus, and as visible while one is in sight, where the view is in a window the app keeps itself (`ViewDelegate::window`), where Flutter's macOS embedder asks `NSApplication` alone.
+  Reason: platform — the app may have another process show such a window, as WaOS does for a program with a Dock icon of its own, and `NSApplication` knows only this process's.
+  Affect: typing in such a window keeps the app resumed and its focus where it is while its own windows are behind another application or covered, and the app is hidden only once those windows are out of sight too.
 
 - Change: a desktop app has no view until it asks for one: the host makes a window for each request and adds its view carrying the request's id, where Flutter's runners make the implicit view's window and only its multi-window apps make their own (`[win32] Multi-window should never have implicit view`).
   Reason: platform — the app owns its windows and decides every window's close, the last one's included, so the host makes no window the app did not ask for and has no rule for the last one.
@@ -36,9 +41,9 @@ Embedder implementation references: Flutter's C++ engine under `flutter/engine/s
   Reason: platform — the host reports every request to quit to the framework, which decides each, such as quitting only at a second Cmd-Q.
   Affect: an app whose exit listeners never answer is not quit by pressing Cmd-Q again.
 
-- Change: a view's surface takes the size of each frame presented on it, and its host hears a new size before the frame draws, where Flutter's Windows embedder resizes the surface to the frame only for a view made sized to its content (`FlutterWindowsView::OnFrameGenerated`, `IsSizedToContent`).
+- Change: a view's surface takes the size of each frame presented on it, and its delegate hears a new size before the frame draws, where Flutter's Windows embedder resizes the surface to the frame only for a view made sized to its content (`FlutterWindowsView::OnFrameGenerated`, `IsSizedToContent`).
   Reason: platform — an app that adds a view gives its constraints, and loose ones are how it asks for a view sized to its content, with no `sized_to_content` flag of Flutter's to make the view with.
-  Affect: a view whose frame differs from its metrics' size shows at the frame's size, its host told; a window's view, whose constraints are tight, shows at the window's size.
+  Affect: a view whose frame differs from its metrics' size shows at the frame's size, its delegate told; a window's view, whose constraints are tight, shows at the window's size.
 
 - Change: on macOS a panic inside a call from AppKit aborts the process once the panic hook has printed it.
   Reason: platform — a panic cannot unwind through AppKit's frames.
@@ -126,9 +131,9 @@ Embedder implementation references: Flutter's C++ engine under `flutter/engine/s
   Reason: platform — winit's input method reports composing text and commits, not Flutter's editing state.
   Affect: a field hears composing text and commits, and the input method turning off closes its connection.
 
-## mouse_cursor.rs / view_host.rs
+## mouse_cursor.rs / view_delegate.rs
 
-- Change: a window's view's host sets the winit cursor icon it is asked for on its own window, which shows it while the pointer is over the window; `None` hides the cursor and kinds winit lacks show the arrow.
+- Change: a window's view's delegate sets the winit cursor icon it is asked for on its own window, which shows it while the pointer is over the window; `None` hides the cursor and kinds winit lacks show the arrow.
   Reason: platform — winit has one cursor per window where Flutter's engine maps cursor kinds per embedder.
   Affect: a `MouseRegion` cursor shows on hover, the device id is ignored (one mouse), and an unsupported kind is silently the arrow.
 

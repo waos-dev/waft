@@ -1,45 +1,46 @@
-//! What a window's view asks of the system ([`ViewHost`]): the input methods of its window
+//! What a window's view asks of the system ([`ViewDelegate`]): the input methods of its window
 //! (`text_input.rs`), the cursor, which it sets on its window at once (`mouse_cursor.rs`), and the
 //! focus, which the event loop gives the view's window (`view_focus.rs`) on a turn of its own, since
 //! a focus request is made inside the framework's call (`app_requests.rs`).
 //!
-//! The window's code makes the host with the view and holds it beside the view's window, as an app
-//! holds the host of a view it adds: keys and input methods arrive at the window, and the loop hands
-//! them to the host's text input.
+//! The window's code makes the delegate with the view and holds it beside the view's window, as an
+//! app holds the delegate of a view it adds: keys and input methods arrive at the window, and the
+//! loop hands them to the delegate's text input.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
 use waft_embedder::{
-    SystemMouseCursorKind, TextInputHost, ViewFocusDirection, ViewFocusEvent, ViewFocusState,
-    ViewHost, ViewId,
+    KeyData, SystemMouseCursorKind, TextEditingValue, TextInputClientId, TextInputHost,
+    ViewDelegate, ViewFocusDirection, ViewFocusEvent, ViewFocusState, ViewId,
 };
 use winit::event::{Ime, KeyEvent};
 use winit::keyboard::ModifiersState;
 use winit::window::Window;
 
 use crate::app_requests::{AppRequest, AppRequests, WindowRequest};
-use crate::ime::ImeOutcome;
 use crate::mouse_cursor;
+use crate::os::System;
+use crate::os::capabilities::NativeMenus;
 use crate::text_input::{TextInput, Typed};
 
-/// The host of one window's view.
-pub(crate) struct WindowViewHost {
+/// The delegate of one window's view.
+pub(crate) struct WindowViewDelegate {
     view: ViewId,
-    /// The view's window, held weakly: the host of a view with no window, before its window opens
-    /// or once it closed, shows no cursor.
+    /// The view's window, held weakly: the delegate of a view with no window, before its window
+    /// opens or once it closed, shows no cursor.
     window: RefCell<Option<Weak<dyn Window>>>,
     text_input: TextInput,
     /// Where the focus requests go, to the loop.
     requests: Rc<AppRequests>,
 }
 
-impl WindowViewHost {
-    /// The host of view `view`, whose window opens later, sending its requests through
+impl WindowViewDelegate {
+    /// The delegate of view `view`, whose window opens later, sending its requests through
     /// `requests`.
-    pub(crate) fn new(view: ViewId, requests: Rc<AppRequests>) -> WindowViewHost {
-        WindowViewHost {
+    pub(crate) fn new(view: ViewId, requests: Rc<AppRequests>) -> WindowViewDelegate {
+        WindowViewDelegate {
             view,
             window: RefCell::new(None),
             text_input: TextInput::new(),
@@ -59,13 +60,13 @@ impl WindowViewHost {
         self.text_input.type_key(event, modifiers)
     }
 
-    /// What an IME event makes of the editing value of the view's text input.
-    pub(crate) fn take_ime(&self, ime: &Ime) -> ImeOutcome {
+    /// The editing value an IME event makes for the client of the view's text input.
+    pub(crate) fn take_ime(&self, ime: &Ime) -> Option<(TextInputClientId, TextEditingValue)> {
         self.text_input.take_ime(ime)
     }
 }
 
-impl ViewHost for WindowViewHost {
+impl ViewDelegate for WindowViewDelegate {
     fn text_input(&self) -> Option<&dyn TextInputHost> {
         Some(&self.text_input)
     }
@@ -94,5 +95,10 @@ impl ViewHost for WindowViewHost {
     /// [`HostWindow::set_fullscreen`](waft_embedder::HostWindow::set_fullscreen).
     fn system_bars(&self) -> Option<&dyn waft_embedder::SystemBars> {
         None
+    }
+
+    /// Offers a key claimed when it came and left unhandled since back to the system's menus.
+    fn redispatch_key(&self, key: &KeyData) {
+        System::redispatch_key(key);
     }
 }

@@ -619,14 +619,14 @@ mod tests {
     use crate::pipeline_owner::PipelineOwner;
     use crate::proxy_box::RenderConstrainedBox;
     use crate::shifted_box::RenderPadding;
-    use waft_embedder::ViewHost;
+    use waft_embedder::ViewDelegate;
     use waft_painting::EdgeInsetsGeometry;
-    use waft_test::TestViewHost;
+    use waft_test::TestViewDelegate;
 
     struct TestView {
         metrics: ViewMetrics,
         presented: Rc<Cell<u32>>,
-        host: TestViewHost,
+        delegate: TestViewDelegate,
     }
 
     impl View for TestView {
@@ -642,8 +642,8 @@ mod tests {
             self.presented.set(self.presented.get() + 1);
         }
 
-        fn host(&self) -> &dyn ViewHost {
-            &self.host
+        fn delegate(&self) -> &dyn ViewDelegate {
+            &self.delegate
         }
     }
 
@@ -651,7 +651,7 @@ mod tests {
         Rc::new(TestView {
             metrics: ViewMetrics::default(),
             presented: Rc::clone(presented),
-            host: TestViewHost::default(),
+            delegate: TestViewDelegate::default(),
         })
     }
 

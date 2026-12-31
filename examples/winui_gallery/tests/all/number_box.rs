@@ -13,7 +13,7 @@ use waft_foundation::{App, Ref, ValueNotifier};
 use waft_gestures::GestureBinding;
 use waft_services::{
     HardwareKeyboard, KeyDownEvent, KeyEvent, KeyRepeatEvent, KeyUpEvent,
-    LogicalKeyboardKey as Key, PhysicalKeyboardKey as Physical, TextEditingValue, TextInput,
+    LogicalKeyboardKey as Key, PhysicalKeyboardKey as Physical, TextEditingValue,
 };
 use waft_widgets::*;
 use waft_winui::*;
@@ -140,10 +140,7 @@ fn type_text(f: &mut Fixture, text: &str) {
             TextAffinity::Downstream,
         ))
         .composing(TextRange::EMPTY);
-    let mut app = f.cell.borrow_mut();
-    TextInput::instance(&mut app).update_editing_value(&mut app, value);
-    drop(app);
-    f.cell.checkpoint();
+    f.send_editing_value(value);
     f.pump();
 }
 
@@ -206,11 +203,7 @@ fn an_expression_is_computed_when_enter_commits_it_and_the_focus_stays() {
     f.find("ValueChanged: NaN → 5");
     assert!(focused(&f, &input), "Enter keeps the focus");
     // The platform's done action for Enter leaves the focus where it is too.
-    {
-        let mut app = f.cell.borrow_mut();
-        TextInput::instance(&mut app).perform_action(&mut app, TextInputAction::Done);
-    }
-    f.cell.checkpoint();
+    f.send_text_input_action(TextInputAction::Done);
     f.pump();
     assert!(focused(&f, &input));
     // An expression that does not parse is replaced by the value.

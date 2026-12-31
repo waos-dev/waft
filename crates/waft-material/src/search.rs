@@ -1794,12 +1794,12 @@ mod tests {
         tester.show_keyboard(find::by_type::<EditableText>());
         tester
             .view()
-            .test_host()
+            .test_delegate()
             .text_input_calls()
             .into_iter()
             .rev()
             .find_map(|call| match call {
-                waft_test::TextInputCall::SetClient(configuration) => {
+                waft_test::TextInputCall::SetClient(_, configuration) => {
                     Some(configuration.input_action)
                 }
                 _ => None,
