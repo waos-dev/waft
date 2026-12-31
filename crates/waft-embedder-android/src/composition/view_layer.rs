@@ -7,6 +7,13 @@
 //! in. The window's own surface holds only a buffer of the clear colour at the window's size,
 //! which Android sizes the window and its input by (`window_surface`).
 //!
+//! A frame that paints nothing besides its composition layers is left undrawn where they show alone
+//! as they would through a picture (`view_drawing`): its transaction places them, and takes the
+//! picture's buffer off the layer where the frame before was drawn. The buffers go with the
+//! picture, and the renderer after a grace period, on the loop's word ([`drop_expired_renderer`]);
+//! the frame that paints again makes what is gone anew, and lands its buffer in one transaction with
+//! its layers.
+//!
 //! The view's buffers, at the window's size, are a pool as Impeller's hardware-buffer swapchain
 //! keeps one (`AHBTexturePoolVK`): a frame takes the buffer the compositor released first, or a
 //! new one where none is free, and a buffer goes back to the pool once the compositor has released
@@ -22,39 +29,49 @@
 //! transaction hands the compositor with the buffer (`frame_fence`). No thread waits for the
 //! frame's GPU work: SurfaceFlinger waits on the fence before it reads the buffer.
 //!
-//! The view holds buffers only while it has a window. When the window goes, so do the pool and the
-//! layer, with its surface controls and the buffers presented to it, which the compositor would
-//! otherwise keep, a screen's worth for each view in the background; the layers the scene placed
-//! beneath it are let go, to be placed again. A window that arrives is given a new layer, and the
-//! next draw makes buffers of its size.
+//! The view holds buffers and a renderer only while it has a window. When the window goes, so do
+//! they and the layer, with its surface controls and the buffers presented to it, which the
+//! compositor would otherwise keep, a screen's worth for each view in the background; the layers
+//! the scene placed beneath it are let go, to be placed again. A window that arrives is given a new
+//! layer, and the next draw makes buffers of its size.
 //!
 //! The invariant: a buffer is drawn into only after its release has run and its image has been
 //! acquired back, and is presented only with the fence of the submission that released its image;
 //! and the layer is placed in the window that is there, which goes and comes back with the
 //! activity's, and whose own surface holds a buffer of its size. A later editor must not keep the
-//! pool or the layer across a window's going: nothing bounds the views in the background.
+//! pool, the renderer or the layer across a window's going: nothing bounds the views in the
+//! background. Nor may the pool outlive the picture's going off the layer: before Android 14 the
+//! system hands over no release fence for a buffer nothing replaces, so its release may run while
+//! the display still shows it.
+//!
+//! [`drop_expired_renderer`]: SurfaceControlViewLayer::drop_expired_renderer
 
 use std::collections::VecDeque;
 use std::ffi::CStr;
+use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
 use ndk::native_window::NativeWindow;
 use waft_embedder::{
-    HardwareBufferAllocator, HardwareBufferFormat, HardwareBufferUsage, Picture, PreparedPrograms,
-    Slices, ViewId,
+    HardwareBufferAllocator, HardwareBufferFormat, HardwareBufferUsage, Picture, Slices, ViewId,
 };
 
 use crate::frame_fence::{FrameFences, SignalledFrame};
 use crate::gpu::Gpu;
 use crate::hardware_buffers::{AndroidHardwareBuffer, GrallocAllocator};
+use crate::layer_geometry;
 use crate::queue_family_handover;
+use crate::releases::OnReleased;
+use crate::renderer::Renderer;
 use crate::surface_control::SurfaceControl;
+use crate::view_drawing::{FrameDrawing, LazyRenderer};
 
+use super::buffers::Shown;
 use super::frames_in_flight::FramesInFlight;
-use super::releases::OnReleased;
 use super::window_surface::WindowSurface;
-use super::{SurfaceControlCompositor, SurfaceControlLayer, layer_geometry, own_layers};
+use super::{SurfaceControlCompositor, SurfaceControlLayer, own_layers};
 
 /// What the view's buffers are allocated for: drawn into and sampled by the GPU, and shown by the
 /// display as an overlay.
@@ -77,18 +94,17 @@ pub(crate) struct SurfaceControlViewLayer {
     window: Option<ViewWindow>,
     /// The window's size, in pixels.
     size: [u32; 2],
+    /// What the picture is drawn into; `None` while the layer shows no picture.
     buffers: Option<ViewBuffers>,
+    renderer: LazyRenderer<Renderer>,
     fences: FrameFences,
     in_flight: FramesInFlight,
     gpu: Gpu,
-    context: valo::Context,
-    /// The fragment programs the context has prepared for the buffers' format.
-    prepared_programs: PreparedPrograms,
 }
 
 impl SurfaceControlViewLayer {
-    /// The layer of the view numbered `view`, made opaque on `compositor`, drawn with `context`
-    /// on `gpu`'s device, which imports hardware buffers.
+    /// The layer of the view numbered `view`, made opaque on `compositor`, drawn on `gpu`'s device,
+    /// which imports hardware buffers.
     ///
     /// # Panics
     ///
@@ -98,7 +114,6 @@ impl SurfaceControlViewLayer {
         view: ViewId,
         compositor: &SurfaceControlCompositor,
         gpu: &Gpu,
-        context: valo::Context,
     ) -> SurfaceControlViewLayer {
         SurfaceControlViewLayer {
             view,
@@ -106,12 +121,11 @@ impl SurfaceControlViewLayer {
             window: None,
             size: [0, 0],
             buffers: None,
+            renderer: LazyRenderer::new(),
             fences: FrameFences::new(&gpu.device, &gpu.queue)
                 .expect("a device that imports hardware buffers is Vulkan's"),
             in_flight: FramesInFlight::new(),
             gpu: gpu.clone(),
-            context,
-            prepared_programs: PreparedPrograms::new(),
         }
     }
 
@@ -133,15 +147,31 @@ impl SurfaceControlViewLayer {
     }
 
     /// The system takes the window away: the layer goes, off screen with its surface controls
-    /// and the buffers presented to it, every layer beneath it let go, and the view's buffers go.
-    /// A layer with nothing presented stands in for the window that comes back.
+    /// and the buffers presented to it, every layer beneath it let go, and the view's buffers and
+    /// renderer go. A layer with nothing presented stands in for the window that comes back.
     pub(crate) fn window_gone(&mut self) {
         let Some(window) = self.window.take() else {
             return;
         };
         self.layer = self.layer.successor();
         self.buffers = None;
+        self.renderer = LazyRenderer::new();
+        self.in_flight.finish();
         drop(window);
+    }
+
+    /// When the renderer is to be dropped, the view's frames left undrawn since; `None` while there
+    /// is none to drop.
+    pub(crate) fn renderer_expiry(&self) -> Option<Instant> {
+        self.renderer.expiry()
+    }
+
+    /// Drops the renderer if it is to be dropped by `now`, and with it what the device still holds
+    /// of the last frames drawn, the buffers they were drawn into among it.
+    pub(crate) fn drop_expired_renderer(&mut self, now: Instant) {
+        if self.renderer.drop_expired(now) {
+            self.in_flight.finish();
+        }
     }
 
     /// The window is `size` pixels large from now on.
@@ -149,12 +179,10 @@ impl SurfaceControlViewLayer {
         self.size = size;
     }
 
-    /// Draws `slices` over `clear` into a free buffer, and shows it filling the window with the
-    /// composition layers the slices place beneath it, laid out at `pixel_ratio`, in one
-    /// transaction, the buffer with its frame's fence; the window's own surface is filled with
-    /// `clear` first where its size is new. Waits first while two frames are pending on the GPU.
-    /// Refused as lost while there is no window, where no buffer can be made, and where the frame
-    /// gets no fence.
+    /// Shows `slices` over `clear` in one transaction: the composition layers they place, laid out
+    /// at `pixel_ratio`, beneath the picture they make, or alone where the frame is left undrawn.
+    /// The window's own surface is filled with `clear` first where its size is new. Refused as lost
+    /// while there is no window, and where the picture is.
     pub(crate) fn draw(
         &mut self,
         slices: &Slices,
@@ -164,8 +192,40 @@ impl SurfaceControlViewLayer {
         let Some(window) = &mut self.window else {
             return Err(valo::Refused::Lost);
         };
+        if !window.own_surface.fill(self.size, clear) {
+            return Err(valo::Refused::Lost);
+        }
+        match FrameDrawing::of(slices, self.size, pixel_ratio) {
+            FrameDrawing::Drawn => {
+                let drawn = self.draw_picture(&slices.picture_with_room(), clear)?;
+                if !self.show(slices, pixel_ratio, Some(drawn)) {
+                    return Err(valo::Refused::Lost);
+                }
+            }
+            FrameDrawing::Undrawn => {
+                let shown = self.show(slices, pixel_ratio, None);
+                // Drop the buffer pool even if a child layer failed layout: `show_children_in` has
+                // already detached the view's buffer control, so on Android < 14 the release may
+                // fire before the display stops scanning out its last buffer.
+                self.buffers = None;
+                if !shown {
+                    return Err(valo::Refused::Lost);
+                }
+                self.renderer.frame_left_undrawn(Instant::now());
+            }
+        }
+        Ok(())
+    }
+
+    /// Draws `picture` over `clear` into a free buffer, to be presented with its frame's fence.
+    /// Waits first while two frames are pending on the GPU. Refused as lost where no buffer can be
+    /// made, and where the frame gets no fence.
+    fn draw_picture(
+        &mut self,
+        picture: &Picture,
+        clear: valo::Color,
+    ) -> Result<DrawnFrame, valo::Refused> {
         let size = self.size;
-        window.own_surface.fill(size, clear);
         let buffers = match &mut self.buffers {
             Some(buffers) if buffers.size == size => buffers,
             buffers => buffers.insert(ViewBuffers::new(size)),
@@ -173,50 +233,89 @@ impl SurfaceControlViewLayer {
         self.in_flight.wait_for_turn();
         let slot = buffers.take_free(&self.gpu).ok_or(valo::Refused::Lost)?;
         slot.drawn.take_back_from_compositor(&self.gpu);
-        let format = slot.drawn.texture.format();
-        self.prepared_programs
-            .prepare_new(|effect| self.context.prepare_runtime_effect(effect, format));
-        render(
-            &mut self.context,
-            &slices.picture_with_room(),
-            &slot.drawn,
-            clear,
-        );
+        let renderer = self.renderer.get_or_make(|| Renderer::new(&self.gpu));
+        renderer.prepare_programs(slot.drawn.texture.format());
+        renderer.render(picture, &slot.drawn.target(clear));
         let Some(frame) = slot.drawn.hand_to_compositor(&self.gpu, &self.fences) else {
             buffers.give_back(slot.index);
             return Err(valo::Refused::Lost);
         };
         self.in_flight.submitted(frame.submission);
+        Ok(DrawnFrame {
+            buffer: slot.buffer,
+            acquire_fence: frame.acquire_fence,
+            released: buffers.release_of(slot.index),
+        })
+    }
+
+    /// Shows the layer filling the window, with the composition layers `slices` place in it, laid
+    /// out at `pixel_ratio`, beneath the picture `drawn`, or alone where there is none, in one
+    /// transaction. Answers whether the frame's surface controls were ready to show it.
+    fn show(&self, slices: &Slices, pixel_ratio: f64, drawn: Option<DrawnFrame>) -> bool {
+        let Some(window) = &self.window else {
+            if let Some(drawn) = drawn {
+                let shown = drawn.into_shown();
+                if let Some(release) = shown.release {
+                    self.layer
+                        .transactions
+                        .release_after(shown.acquire_fence, release);
+                }
+            }
+            return false;
+        };
         let children = own_layers(
             &slices
                 .composition_layers()
                 .map(|(layer, placement)| (Arc::clone(layer), placement.clone()))
                 .collect::<Vec<_>>(),
         );
-        let released = buffers.release_of(slot.index);
         let layer = &self.layer;
+        let mut shown = false;
         layer.transactions.transact(|transaction| {
             if layer.adopted_by(super::Placer::Window(self.view)) {
-                let filling = Some(layer_geometry::filling(size));
-                let box_size = [f64::from(size[0]), f64::from(size[1])];
-                layer.show_in(
+                let filling = Some(layer_geometry::filling(self.size));
+                let box_size = self.size.map(f64::from);
+                if !layer.attach_in(
                     transaction,
                     &window.control,
                     0,
                     filling,
                     box_size,
                     pixel_ratio,
-                );
+                ) {
+                    if let Some(drawn) = drawn {
+                        transaction.give_back(drawn.into_shown(), None);
+                    }
+                    return;
+                }
             }
-            layer.present_in(
-                transaction,
-                slot.buffer,
-                frame.acquire_fence,
-                children,
-                released,
-            );
+            shown = match drawn {
+                Some(drawn) => layer.present_in(transaction, drawn.into_shown(), children),
+                None => layer.show_children_in(transaction, children),
+            };
         });
-        Ok(())
+        shown
+    }
+}
+
+/// The view's picture, drawn into one of its buffers: the buffer, the fence the compositor waits on
+/// before it reads it, and what frees it once the compositor releases it.
+struct DrawnFrame {
+    buffer: AndroidHardwareBuffer,
+    acquire_fence: Option<OwnedFd>,
+    released: OnReleased,
+}
+
+impl DrawnFrame {
+    /// The frame as the layer shows it, all of it drawn anew.
+    fn into_shown(self) -> Shown {
+        Shown::presented(
+            self.buffer,
+            self.acquire_fence,
+            Vec::new(),
+            self.released,
+            None,
+        )
     }
 }
 
@@ -224,24 +323,6 @@ impl SurfaceControlViewLayer {
 struct ViewWindow {
     control: SurfaceControl,
     own_surface: WindowSurface,
-}
-
-/// Renders `picture` over `clear` into `texture`.
-fn render(
-    context: &mut valo::Context,
-    picture: &Picture,
-    texture: &DrawnTexture,
-    clear: valo::Color,
-) {
-    let size = [texture.texture.width(), texture.texture.height()];
-    let target = valo::RenderTarget {
-        view: &texture.view,
-        texture: &texture.texture,
-        format: texture.texture.format(),
-        size,
-        clear: Some(clear),
-    };
-    context.render(picture, &target);
 }
 
 /// A buffer's texture on Waft's device, the view the picture is drawn through, and whether its
@@ -253,6 +334,17 @@ struct DrawnTexture {
 }
 
 impl DrawnTexture {
+    /// The texture as a renderer draws into it, over `clear`.
+    fn target(&self, clear: valo::Color) -> valo::RenderTarget<'_> {
+        valo::RenderTarget {
+            view: &self.view,
+            texture: &self.texture,
+            format: self.texture.format(),
+            size: [self.texture.width(), self.texture.height()],
+            clear: Some(clear),
+        }
+    }
+
     /// Releases the image to the compositor as the frame's last submission, after the frame's
     /// work submitted before this, and answers it with the fence it signals; `None`, reported,
     /// where it was not submitted or gave no fence.

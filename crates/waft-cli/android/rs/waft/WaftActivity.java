@@ -3,11 +3,12 @@ package rs.waft;
 import android.app.NativeActivity;
 import android.content.Intent;
 import android.os.Bundle;
+import android.view.PointerIcon;
 import android.view.ViewGroup;
 
 /**
  * Waft's activity: the platform's {@link NativeActivity}, which loads the app's native library
- * and runs it, with five things added, which NativeActivity keeps to itself or cannot give.
+ * and runs it, with six things added, which NativeActivity keeps to itself or cannot give.
  *
  * <ul>
  *   <li>An activity the app starts for a result, such as the system's document picker, answers
@@ -25,6 +26,8 @@ import android.view.ViewGroup;
  *       insets, where NativeActivity tells only the rectangle its content was laid out in; this
  *       has {@link WaftWindowInsets} hear the window's decor view and hand the insets on, which
  *       the native code reaches through {@link #windowInsets}.
+ *   <li>The pointer over the window is an icon only a view gives; this gives it the window's decor
+ *       view for the native code ({@link #showPointerIcon}).
  * </ul>
  *
  * <p>The native methods are registered by the app's native code when it starts
@@ -59,6 +62,20 @@ public class WaftActivity extends NativeActivity {
     /** What tells the window's insets, for the app's native code. */
     WaftWindowInsets windowInsets() {
         return windowInsets;
+    }
+
+    /**
+     * Shows the pointer over this window as the system's icon {@code type}, one of {@link
+     * PointerIcon}'s {@code TYPE_} constants. Called by the app's native code, from its thread.
+     * Android resolves the icon only from the mouse's events that reach the window's views, so the
+     * native code leaves those unhandled.
+     */
+    void showPointerIcon(int type) {
+        runOnUiThread(
+                () ->
+                        getWindow()
+                                .getDecorView()
+                                .setPointerIcon(PointerIcon.getSystemIcon(this, type)));
     }
 
     /**

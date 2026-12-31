@@ -45,13 +45,14 @@ fn idle_layer() -> std::sync::Arc<dyn crate::CompositionLayer> {
     struct IdleLayer;
 
     impl crate::CompositionLayer for IdleLayer {
-        fn present(
+        fn present_with(
             &self,
             _buffer: std::sync::Arc<dyn crate::HardwareBuffer>,
             _children: Vec<(
                 std::sync::Arc<dyn crate::CompositionLayer>,
                 crate::Placement,
             )>,
+            _options: crate::PresentOptions,
             _released: Box<dyn FnOnce() + Send + Sync>,
         ) {
         }

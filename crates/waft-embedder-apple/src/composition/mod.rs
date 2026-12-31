@@ -62,7 +62,8 @@ use objc2_foundation::{NSPoint, NSRect};
 use objc2_quartz_core::{CALayer, CAShapeLayer, CATransaction, kCAFillRuleEvenOdd};
 use waft_embedder::{
     AcceptedBuffers, AcceptedFormat, CompositionLayer, Compositor, FillRule, GpuMemory,
-    HardwareBuffer, HardwareBufferFormat, LayerPicture, Placement, VideoFrame, ViewId,
+    HardwareBuffer, HardwareBufferFormat, LayerPicture, Placement, PresentOptions, VideoFrame,
+    ViewId,
 };
 
 use super::hardware_buffers::SurfaceBuffer;
@@ -356,13 +357,18 @@ impl CoreAnimationLayer {
 impl CompositionLayer for CoreAnimationLayer {
     /// Shows the buffer and places the children in one transaction, and releases the replaced
     /// buffers the compositor has finished with. A buffer another host handed out is not shown,
-    /// and is reported.
-    fn present(
+    /// and is reported. Core Animation takes no damage, so all of the buffer is shown.
+    fn present_with(
         &self,
         buffer: Arc<dyn HardwareBuffer>,
         children: Vec<(Arc<dyn CompositionLayer>, Placement)>,
+        options: PresentOptions,
         released: Box<dyn FnOnce() + Send + Sync>,
     ) {
+        if options.acquire_fence.is_some() {
+            released();
+            return;
+        }
         let buffer: &dyn std::any::Any = &*buffer;
         let Some(buffer) = buffer.downcast_ref::<SurfaceBuffer>() else {
             report_foreign_buffer();
@@ -918,6 +924,28 @@ mod tests {
         layer.present(Arc::new(first), Vec::new(), Box::new(|| {}));
         layer.present(Arc::new(second.clone()), Vec::new(), Box::new(|| {}));
         assert!(is_buffer(layer.current_picture(), &second));
+    }
+
+    /// A buffer carrying a foreign acquire fence is not shown and its release runs immediately.
+    #[test]
+    fn a_buffer_with_a_foreign_acquire_fence_is_not_shown_and_released_at_once() {
+        struct ForeignFence;
+        impl waft_embedder::AcquireFence for ForeignFence {}
+
+        let layer = made_layer();
+        let released = Arc::new(AtomicBool::new(false));
+        let mark = Arc::clone(&released);
+        layer.present_with(
+            Arc::new(buffer()),
+            Vec::new(),
+            PresentOptions {
+                acquire_fence: Some(Box::new(ForeignFence)),
+                ..PresentOptions::default()
+            },
+            Box::new(move || mark.store(true, Ordering::SeqCst)),
+        );
+        assert!(released.load(Ordering::SeqCst));
+        assert!(layer.current_picture().is_none());
     }
 
     /// While a system layer is the content, the layer answers what reads it beside it, nothing

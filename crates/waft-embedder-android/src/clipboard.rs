@@ -276,11 +276,14 @@ fn listed_clip(env: &mut Env<'_>, context: &JObject<'_>) -> jni::errors::Result<
     }))
 }
 
-/// The types a clip's MIME type `mime` is read in: text and HTML as they are, Android's intents
-/// not at all, and anything else as the content of a URI, which is also read as its URL.
+/// The types a clip's MIME type `mime` is read in: text as it is, HTML as both HTML and its plain
+/// text (`ClipData.newHtmlText` lists only `text/html` in the description while always carrying
+/// plain text in `Item.getText()`), Android's intents not at all, and anything else as the content
+/// of a URI, which is also read as its URL.
 fn offered_as(mime: &str) -> Vec<String> {
     match mime {
-        TEXT | HTML | URI_LIST => vec![mime.to_owned()],
+        TEXT | URI_LIST => vec![mime.to_owned()],
+        HTML => vec![HTML.to_owned(), TEXT.to_owned()],
         "text/vnd.android.intent" => Vec::new(),
         _ => vec![mime.to_owned(), URI_LIST.to_owned()],
     }
@@ -322,6 +325,37 @@ fn read_clip(
             .l()?;
         if let Some(bytes) = read_item(env, context, &item, mime)? {
             return Ok(Ok(bytes));
+        }
+    }
+    if mime == TEXT {
+        // URI-backed clips (e.g. `ClipData.newUri` with a `text/html` content provider) carry no
+        // inline `getText()`. Coerce only URI items after checking every item for explicit text so
+        // earlier non-text items cannot mask a later text item and intents never leak.
+        for index in 0..count {
+            let item = env
+                .call_method(
+                    &clip,
+                    jni_str!("getItemAt"),
+                    jni_sig!("(I)Landroid/content/ClipData$Item;"),
+                    &[JValue::Int(index)],
+                )?
+                .l()?;
+            if uri_of(env, &item)?.is_null() {
+                continue;
+            }
+            let coerced = env
+                .call_method(
+                    &item,
+                    jni_str!("coerceToText"),
+                    jni_sig!("(Landroid/content/Context;)Ljava/lang/CharSequence;"),
+                    &[JValue::Object(context)],
+                )?
+                .l()?;
+            if let Some(text) = string_of(env, &coerced)?
+                && !text.is_empty()
+            {
+                return Ok(Ok(text.into_bytes()));
+            }
         }
     }
     Ok(Err(ClipboardError::NotFound))
@@ -554,5 +588,18 @@ fn clip_item<'local>(
             jni_sig!("(Ljava/lang/CharSequence;)V"),
             &[JValue::Object(&text)],
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn html_clips_also_offer_plain_text() {
+        assert_eq!(offered_as(HTML), vec![HTML, TEXT]);
+        assert_eq!(offered_as(TEXT), vec![TEXT]);
+        assert_eq!(offered_as("text/vnd.android.intent"), Vec::<String>::new());
+        assert_eq!(offered_as("image/png"), vec!["image/png", URI_LIST]);
     }
 }

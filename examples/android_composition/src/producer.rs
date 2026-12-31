@@ -3,7 +3,8 @@
 //! presents it, as a video decoder or a program in a launcher would. Its buffers are allocated and
 //! imported on the renderer's device before it starts, since the platform is the loop's; a refresh
 //! at which none is free is skipped and counted. It draws each frame with valo on the GPU, and
-//! presents once that work is done: `present` carries no fence.
+//! presents once that work is done, with no acquire fence, saying where the frame differs from the
+//! one before it.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -13,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use waft_embedder::valo;
 use waft_embedder::{
-    CompositionLayer, HardwareBuffer, HardwareBufferFormat, HardwareBufferUsage, PlatformRef,
-    ScreenId, VsyncObserver, VsyncWaiter,
+    CompositionLayer, HardwareBuffer, HardwareBufferFormat, HardwareBufferUsage, PixelRect,
+    PlatformRef, PresentOptions, ScreenId, VsyncObserver, VsyncWaiter,
 };
 
 /// How many buffers the producer draws into in turn.
@@ -68,7 +69,8 @@ impl Painter {
         }
     }
 
-    /// Renders `picture` into `texture`, and waits for the GPU: `present` carries no fence.
+    /// Renders `picture` into `texture`, and waits for the GPU: a buffer presented with no
+    /// acquire fence is one whose work is done.
     pub(crate) fn paint(&mut self, texture: &wgpu::Texture, picture: &valo::DisplayList) {
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let size = texture.size();
@@ -237,9 +239,13 @@ impl Producer {
         self.painter.paint(texture, &frame);
         let hand_back = self.hand_back.clone();
         let counts = Arc::clone(&self.counts);
-        self.pacing.layer.present(
+        self.pacing.layer.present_with(
             Arc::clone(buffer),
             Vec::new(),
+            PresentOptions {
+                damage: moved_stripe(self.size, self.frame),
+                ..PresentOptions::default()
+            },
             Box::new(move || {
                 counts.released.fetch_add(1, Ordering::Relaxed);
                 let _ = hand_back.send(index);
@@ -250,22 +256,46 @@ impl Producer {
     }
 }
 
-/// One frame: dark blue, a red border, and a green stripe that moves right by 8 pixels a frame.
+/// The width of the frame's red border and of its green stripe, in pixels.
+const BORDER: u32 = 8;
+const STRIPE: u32 = 40;
+
+/// Where the stripe of frame `frame` starts: it moves right by 8 pixels a frame, and starts over.
+fn stripe_left(width: u32, frame: u32) -> u32 {
+    (frame * 8) % width
+}
+
+/// Where frame `frame` differs from the one before it: the stripe there, and the stripe here. The
+/// first differs everywhere.
+fn moved_stripe([width, height]: [u32; 2], frame: u32) -> Vec<PixelRect> {
+    let Some(before) = frame.checked_sub(1) else {
+        return Vec::new();
+    };
+    [before, frame]
+        .map(|frame| PixelRect {
+            x: stripe_left(width, frame),
+            y: BORDER,
+            width: STRIPE,
+            height: height - 2 * BORDER,
+        })
+        .to_vec()
+}
+
+/// One frame: dark blue, a red border, and a green stripe that moves right.
 fn stripe([width, height]: [u32; 2], frame: u32) -> valo::DisplayList {
-    const BORDER: f32 = 8.0;
-    const STRIPE: f32 = 40.0;
+    let stripe_left = stripe_left(width, frame) as f32;
     let [width, height] = [width as f32, height as f32];
-    let stripe_left = (frame * 8) as f32 % width;
+    let [border, stripe] = [BORDER as f32, STRIPE as f32];
     let mut picture = valo::DisplayListBuilder::new();
     let fill = |rgb: [f32; 3]| valo::Paint::from_color(valo::Color::rgb(rgb[0], rgb[1], rgb[2]));
     picture.draw_rect(
         valo::Rect::new(0.0, 0.0, width, height),
         &fill([0.9, 0.12, 0.12]),
     );
-    let inside = valo::Rect::new(BORDER, BORDER, width - 2.0 * BORDER, height - 2.0 * BORDER);
+    let inside = valo::Rect::new(border, border, width - 2.0 * border, height - 2.0 * border);
     picture.draw_rect(inside, &fill([0.08, 0.16, 0.47]));
     picture.draw_rect(
-        valo::Rect::new(stripe_left, BORDER, STRIPE, height - 2.0 * BORDER),
+        valo::Rect::new(stripe_left, border, stripe, height - 2.0 * border),
         &fill([0.16, 0.78, 0.24]),
     );
     picture.build()

@@ -10,7 +10,8 @@
 //! carries it out on the main thread, and what the keyboard did comes back from the main thread
 //! as [`TextInputEvent`]s, set down and woken for, which the loop hands the framework ([`take`]).
 //! A later editor must keep both halves so: the main thread never calls the framework, and the
-//! editing value has one owner.
+//! editing value has one owner. Where the field, its caret and its composing text are goes the
+//! first way alone (`cursor_anchor`), and the view tells it to a keyboard that asks.
 //!
 //! Each activity has a text input view of its own, and the native methods are the process's: so
 //! each activity's is given the id of the host's view it types into as the activity is attached to
@@ -28,11 +29,11 @@
 // pointers; that is the `unsafe` here.
 #![allow(unsafe_code)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::{LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use jni::errors::LogErrorAndDefault;
-use jni::objects::{JObject, JValue};
+use jni::objects::{JFloatArray, JObject, JValue};
 use jni::sys::jint;
 use jni::sys::jlong;
 use jni::{Env, EnvUnowned, NativeMethod, jni_sig, jni_str};
@@ -43,6 +44,7 @@ use waft_embedder::{
 
 use crate::activity::AttachedActivity;
 use crate::application::Application;
+use crate::cursor_anchor::FieldGeometry;
 use crate::editor_info::{self, EditorInfo};
 use crate::file_dialogs::string;
 use crate::log::warn_to_log;
@@ -74,6 +76,11 @@ pub(crate) struct AndroidTextInput {
     /// The current client's configuration, from `set_client` to `clear_client`, which `show`
     /// shows the keyboard for again.
     configuration: RefCell<Option<TextInputConfiguration>>,
+    /// Where the framework last placed the field, its caret and its composing text, told again to
+    /// each activity attached, as the framework tells a change alone.
+    geometry: Cell<FieldGeometry>,
+    /// Physical pixels per logical pixel of the view.
+    device_pixel_ratio: Cell<f64>,
 }
 
 impl AndroidTextInput {
@@ -86,13 +93,80 @@ impl AndroidTextInput {
         the_keyboard_is_heard(application).then_some(AndroidTextInput {
             activity,
             configuration: RefCell::new(None),
+            geometry: Cell::new(FieldGeometry::default()),
+            device_pixel_ratio: Cell::new(1.0),
         })
     }
 
     /// What a keyboard does through the attached activity's text input view is told as done to
-    /// `view` from now on.
+    /// `view` from now on, and that text input view told where the field is.
     pub(crate) fn types_into(&self, view: ViewId) {
         self.tell_view("attach", |env, text_input| attach(env, text_input, view));
+        self.place_field();
+    }
+
+    /// The view has `ratio` physical pixels to the logical one from now on.
+    pub(crate) fn set_device_pixel_ratio(&self, ratio: f64) {
+        if self.device_pixel_ratio.replace(ratio) != ratio {
+            self.place_field();
+        }
+    }
+
+    /// Takes what `change` makes of the field's geometry, and tells it.
+    fn change_geometry(&self, change: impl FnOnce(&mut FieldGeometry)) {
+        let mut geometry = self.geometry.get();
+        change(&mut geometry);
+        self.geometry.set(geometry);
+        self.place_field();
+    }
+
+    /// Tells the text input view where the field, its caret and its composing text are, once the
+    /// framework has placed the field, for the keyboard to place its candidates by.
+    fn place_field(&self) {
+        let anchor = self
+            .geometry
+            .get()
+            .cursor_anchor(self.device_pixel_ratio.get());
+        let (Some(anchor), Some(_)) = (anchor, self.activity.get()) else {
+            return;
+        };
+        self.tell_view("setCursorAnchor", |env, view| {
+            let field_to_window = float_array(env, Some(&anchor.field_to_window))?;
+            let caret = float_array(env, anchor.caret.as_ref().map(<[f32; 4]>::as_slice))?;
+            let composing = float_array(env, anchor.composing.as_ref().map(<[f32; 4]>::as_slice))?;
+            env.call_method(
+                view,
+                jni_str!("setCursorAnchor"),
+                jni_sig!("([F[F[F)V"),
+                &[
+                    JValue::Object(&field_to_window),
+                    JValue::Object(&caret),
+                    JValue::Object(&composing),
+                ],
+            )
+            .map(drop)
+        });
+    }
+
+    /// Clears any cached field geometry in the attached text input view.
+    fn clear_cursor_anchor(&self) {
+        if self.activity.get().is_none() {
+            return;
+        }
+        self.tell_view("setCursorAnchor", |env, view| {
+            let null = JObject::null();
+            env.call_method(
+                view,
+                jni_str!("setCursorAnchor"),
+                jni_sig!("([F[F[F)V"),
+                &[
+                    JValue::Object(&null),
+                    JValue::Object(&null),
+                    JValue::Object(&null),
+                ],
+            )
+            .map(drop)
+        });
     }
 
     /// Calls `method` on the text input view, which carries it out on the main thread.
@@ -145,6 +219,8 @@ impl AndroidTextInput {
 
 impl TextInputHost for AndroidTextInput {
     fn set_client(&self, configuration: &TextInputConfiguration) {
+        self.geometry.set(FieldGeometry::default());
+        self.clear_cursor_anchor();
         *self.configuration.borrow_mut() = Some(configuration.clone());
         self.start(configuration);
     }
@@ -157,11 +233,13 @@ impl TextInputHost for AndroidTextInput {
     }
 
     fn update_config(&self, configuration: &TextInputConfiguration) {
-        self.set_client(configuration);
+        *self.configuration.borrow_mut() = Some(configuration.clone());
+        self.start(configuration);
     }
 
     fn clear_client(&self) {
         self.configuration.borrow_mut().take();
+        self.geometry.set(FieldGeometry::default());
         self.stop();
     }
 
@@ -188,15 +266,30 @@ impl TextInputHost for AndroidTextInput {
         });
     }
 
-    /// Android's keyboards place nothing by the field's composing text.
-    fn set_composing_rect(&self, _rect: Rect) {}
+    fn set_composing_rect(&self, rect: Rect) {
+        self.change_geometry(|geometry| geometry.composing = Some(rect));
+    }
 
-    /// Android's keyboards place nothing by the caret.
-    fn set_caret_rect(&self, _rect: Rect) {}
+    fn set_caret_rect(&self, rect: Rect) {
+        self.change_geometry(|geometry| geometry.caret = Some(rect));
+    }
 
-    /// Android's keyboards place nothing by the field; Flutter's Android embedder keeps its rect
-    /// only for autofill, which Waft does not have.
-    fn set_client_geometry(&self, _size: Size, _transform: &Matrix4) {}
+    fn set_client_geometry(&self, size: Size, transform: &Matrix4) {
+        self.change_geometry(|geometry| geometry.client = Some((size, *transform)));
+    }
+}
+
+/// `values` as a Java `float[]`, `null` for none.
+fn float_array<'local>(
+    env: &mut Env<'local>,
+    values: Option<&[f32]>,
+) -> jni::errors::Result<JObject<'local>> {
+    let Some(values) = values else {
+        return Ok(JObject::null());
+    };
+    let array = JFloatArray::new(env, values.len())?;
+    array.set_region(env, 0, values)?;
+    Ok(array.into())
 }
 
 /// Waft's text input view, from the activity.

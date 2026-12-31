@@ -22,7 +22,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use waft_embedder::{
-    AcceptedBuffers, CompositionLayer, Compositor, HardwareBuffer, LayerPicture, Placement, ViewId,
+    AcceptedBuffers, CompositionLayer, Compositor, HardwareBuffer, LayerPicture, PixelRect,
+    Placement, PresentOptions, ViewId,
 };
 use wayland_client::protocol::{wl_subsurface, wl_surface};
 use wayland_protocols::wp::viewporter::client::wp_viewport;
@@ -235,6 +236,19 @@ impl WaylandLayer {
         }
     }
 
+    /// Says that the buffer to be committed differs from the one before it in `damage`, in the
+    /// buffer's pixels, or that all of it may where there is none.
+    fn damage(&self, damage: &[PixelRect]) {
+        if damage.is_empty() {
+            self.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+        }
+        let side = |pixels: u32| i32::try_from(pixels).unwrap_or(i32::MAX);
+        for rect in damage {
+            let [x, y, width, height] = [rect.x, rect.y, rect.width, rect.height].map(side);
+            self.surface.damage_buffer(x, y, width, height);
+        }
+    }
+
     /// The view the layer's top-most placer is, if a view's scene placed it.
     fn view(&self) -> Option<ViewId> {
         let placer = self.state.lock().unwrap().placed.as_ref()?.1.clone();
@@ -283,12 +297,17 @@ fn as_wayland(layer: Arc<dyn CompositionLayer>) -> Option<Arc<WaylandLayer>> {
 }
 
 impl CompositionLayer for WaylandLayer {
-    fn present(
+    fn present_with(
         &self,
         buffer: Arc<dyn HardwareBuffer>,
         children: Vec<(Arc<dyn CompositionLayer>, Placement)>,
+        options: PresentOptions,
         released: Box<dyn FnOnce() + Send + Sync>,
     ) {
+        if options.acquire_fence.is_some() {
+            released();
+            return;
+        }
         let any: &dyn std::any::Any = &*buffer;
         let made = if let Some(dmabuf) = any.downcast_ref::<DmabufBuffer>() {
             dmabuf.wl_buffer(&self.wayland)
@@ -306,7 +325,7 @@ impl CompositionLayer for WaylandLayer {
         }
         data.release_with(released);
         self.surface.attach(Some(&wl_buffer), 0, 0);
-        self.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+        self.damage(&options.damage);
         self.surface.commit();
         self.wayland.flush();
         self.state.lock().unwrap().buffer = Some(buffer);

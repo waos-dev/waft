@@ -22,12 +22,14 @@
 //! Elsewhere the crate still builds, with no host in it, so the workspace's tests cover
 //! the input tables on any machine.
 
-#![cfg_attr(target_os = "android", recursion_limit = "256")]
+#![cfg_attr(any(target_os = "android", test), recursion_limit = "256")]
 
 mod pointer;
 
 pub use pointer::{buttons_of, device_id, kind_of_tool, scroll_delta};
 
+#[cfg(target_os = "android")]
+mod acquire_fence;
 #[cfg(target_os = "android")]
 mod activity;
 #[cfg(target_os = "android")]
@@ -48,6 +50,8 @@ mod chrome;
 mod clipboard;
 #[cfg(target_os = "android")]
 mod composition;
+#[cfg(any(target_os = "android", test))]
+mod cursor_anchor;
 #[cfg(target_os = "android")]
 mod display;
 #[cfg(target_os = "android")]
@@ -85,6 +89,8 @@ mod key_embedder_responder;
 #[cfg(any(target_os = "android", test))]
 mod keyboard_map;
 #[cfg(any(target_os = "android", test))]
+mod layer_geometry;
+#[cfg(any(target_os = "android", test))]
 mod lifecycle;
 #[cfg(target_os = "android")]
 mod local_time;
@@ -96,6 +102,8 @@ mod loop_waker;
 mod main_thread;
 #[cfg(any(target_os = "android", test))]
 mod media;
+#[cfg(any(target_os = "android", test))]
+mod mouse_cursor;
 #[cfg(target_os = "android")]
 mod native_activity;
 #[cfg(target_os = "android")]
@@ -112,12 +120,18 @@ mod platform;
 mod queue_family_handover;
 #[cfg(target_os = "android")]
 mod refresh;
+#[cfg(any(target_os = "android", all(unix, test)))]
+mod releases;
+#[cfg(target_os = "android")]
+mod renderer;
 #[cfg(target_os = "android")]
 mod restorable_windows;
 #[cfg(target_os = "android")]
 mod runtime_permissions;
 #[cfg(any(target_os = "android", test))]
 mod saved_view;
+#[cfg(target_os = "android")]
+mod scroll_factors;
 #[cfg(target_os = "android")]
 mod settings;
 #[cfg(target_os = "android")]
@@ -126,6 +140,10 @@ mod shortcuts;
 mod surface;
 #[cfg(target_os = "android")]
 mod surface_control;
+#[cfg(any(target_os = "android", test))]
+mod surface_damage;
+#[cfg(any(target_os = "android", test))]
+mod surface_properties;
 #[cfg(target_os = "android")]
 mod task_window;
 #[cfg(target_os = "android")]
@@ -133,9 +151,13 @@ mod text_input;
 #[cfg(any(target_os = "android", test))]
 mod this_process;
 #[cfg(any(target_os = "android", test))]
+mod trackpad;
+#[cfg(any(target_os = "android", test))]
 mod video_decoders;
 #[cfg(target_os = "android")]
 mod view;
+#[cfg(any(target_os = "android", test))]
+mod view_drawing;
 #[cfg(target_os = "android")]
 mod view_requests;
 #[cfg(target_os = "android")]
@@ -149,6 +171,8 @@ mod vulkan_imports;
 #[cfg(target_os = "android")]
 mod window_insets;
 
+#[cfg(target_os = "android")]
+pub use acquire_fence::AndroidAcquireFence;
 #[cfg(target_os = "android")]
 pub use app_thread::AndroidApp;
 #[cfg(target_os = "android")]

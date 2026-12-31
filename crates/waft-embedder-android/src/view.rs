@@ -13,12 +13,14 @@
 //! through the registry (`views.rs`) by the id an event carries, and what it finds there must be
 //! that window's and no other's.
 //!
-//! While the view has no window it holds no buffers: what its picture was drawn into goes with the
-//! window (`picture.rs`), and the scene it kept is drawn again into new ones when a window arrives.
+//! While the view has no window it holds no buffers and no renderer: what its picture was drawn
+//! into and with goes with the window (`picture.rs`), and the scene it kept is drawn again with new
+//! ones when a window arrives.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use ndk::configuration::{Configuration, UiModeNight};
 use ndk::native_window::NativeWindow;
@@ -33,9 +35,12 @@ use crate::application::Application;
 use crate::chrome::AppDescription;
 use crate::composition::SurfaceControlCompositor;
 use crate::gpu::Gpu;
+use crate::mouse_cursor::pointer_icon_type_of;
 use crate::picture::ViewPicture;
+use crate::scroll_factors::DEFAULT_SCROLL_FACTORS;
 use crate::task_window::TaskWindow;
 use crate::text_input::AndroidTextInput;
+use crate::trackpad::Trackpad;
 use crate::view_requests::Arrival;
 use crate::window_insets::WindowInsets;
 
@@ -64,6 +69,14 @@ pub(crate) struct AndroidView {
     /// Whether the gesture settings changed since the framework last heard of the metrics, which
     /// Flutter sends them with.
     gesture_settings_untold: Cell<bool>,
+    /// The physical pixels a notch of a mouse's wheel scrolls (`scroll_factors.rs`), read with the
+    /// gesture settings.
+    scroll_factors: Cell<[f64; 2]>,
+    /// Ongoing trackpad pans on this view's input queue (`trackpad.rs`).
+    trackpad: RefCell<Trackpad>,
+    /// The cursor the framework asked for last, told again to each activity attached; none until
+    /// it asks, and the pointer is the system's arrow till then.
+    cursor: Cell<Option<SystemMouseCursorKind>>,
     /// What a frame starts from.
     clear: valo::Color,
     /// The last picture the framework handed over, kept to present again on the window the
@@ -120,8 +133,6 @@ impl AndroidView {
         } = parts;
         let activity = AttachedActivity::default();
         let text_input = AndroidTextInput::new(application, activity.clone());
-        let mut context = valo::Context::new(gpu.device.clone(), gpu.queue.clone());
-        context.set_hide_missing_glyphs(true);
         let (request, config) = arrival.request.unzip();
         Rc::new_cyclic(|view| AndroidView {
             id,
@@ -137,10 +148,13 @@ impl AndroidView {
             window: RefCell::new(None),
             window_insets: Cell::new(None),
             content_rect: Cell::new([0; 4]),
-            picture: RefCell::new(ViewPicture::new(id, gpu, compositor, context)),
+            picture: RefCell::new(ViewPicture::new(id, gpu, compositor)),
             metrics: Cell::new(ViewMetrics::default()),
             gesture_settings: Cell::new(GestureSettings::default()),
             gesture_settings_untold: Cell::new(false),
+            scroll_factors: Cell::new(DEFAULT_SCROLL_FACTORS),
+            trackpad: RefCell::new(Trackpad::default()),
+            cursor: Cell::new(None),
             clear: valo::Color::WHITE,
             latest: RefCell::new(None),
             on_screen: Cell::new(false),
@@ -193,13 +207,15 @@ impl AndroidView {
 
     /// Android made `activity` for the view, with `configuration`: its keyboard types into the
     /// view from now on, its window's bars are styled ([`Self::set_configuration`]) and hidden if
-    /// the framework hid them, and its task shows what the window has.
+    /// the framework hid them, the pointer over it is the framework's, and its task shows what the
+    /// window has.
     pub(crate) fn attach(&self, activity: &Activity, configuration: Configuration) {
         self.activity.attach(activity);
         self.set_configuration(configuration);
         if self.bars_hidden.get().is_some() {
             self.show_or_hide_the_bars();
         }
+        self.show_the_cursor();
         if let Some(text_input) = &self.text_input {
             text_input.types_into(self.id);
         }
@@ -212,10 +228,14 @@ impl AndroidView {
     }
 
     /// The activity's configuration changed to `configuration`, which may have switched the
-    /// system between light and dark mode: the bars are styled again.
+    /// system between light and dark mode: the bars are styled again. Its density places the field
+    /// that takes text.
     pub(crate) fn set_configuration(&self, configuration: Configuration) {
         *self.configuration.borrow_mut() = configuration;
         self.style_the_bars();
+        if let Some(text_input) = &self.text_input {
+            text_input.set_device_pixel_ratio(self.density());
+        }
     }
 
     /// Styles the bars over the activity's window as the framework set last, or, until it sets a
@@ -239,6 +259,28 @@ impl AndroidView {
         }
     }
 
+    /// Shows the pointer over the activity's window as the framework said last, if it did, through
+    /// Waft's activity (`WaftActivity.showPointerIcon`).
+    fn show_the_cursor(&self) {
+        let (Some(activity), Some(kind)) = (self.activity(), self.cursor.get()) else {
+            return;
+        };
+        let icon = pointer_icon_type_of(kind);
+        let shown = activity.with(|env, activity| {
+            env.call_method(
+                activity,
+                jni::jni_str!("showPointerIcon"),
+                jni::jni_sig!("(I)V"),
+                &[jni::objects::JValue::Int(icon)],
+            )
+            .map(drop)
+        });
+        if let Err(error) = shown {
+            activity.clear_exception();
+            crate::log::warn_to_log!("the pointer keeps its icon: {error}");
+        }
+    }
+
     /// The configuration of the activity's resources, as Android last told.
     pub(crate) fn configuration(&self) -> Configuration {
         self.configuration.borrow().clone()
@@ -259,11 +301,11 @@ impl AndroidView {
 
     /// The system gave the activity `window`: the picture reaches it, owed whatever the framework
     /// last drew.
-    pub(crate) fn window_arrived(&self, gpu: &Gpu, window: NativeWindow) {
+    pub(crate) fn window_arrived(&self, window: NativeWindow) {
         let arrived = self
             .picture
             .borrow_mut()
-            .window_arrived(gpu, &window, size_of(&window));
+            .window_arrived(&window, size_of(&window));
         if let Err(error) = arrived {
             crate::log::warn_to_log!("no picture on the window given: {error}");
         }
@@ -272,11 +314,32 @@ impl AndroidView {
     }
 
     /// The system took the window away: the view keeps the scene it showed and owes it, and
-    /// nothing it was drawn into.
-    pub(crate) fn window_gone(&self) {
+    /// nothing it was drawn into or with. Returns closing `PanZoomEnd` reports for any active
+    /// classified touchpad gestures.
+    pub(crate) fn window_gone(&self) -> Vec<waft_embedder::PointerReport> {
         self.picture.borrow_mut().window_gone();
         self.window.borrow_mut().take();
         self.on_screen.set(false);
+        self.trackpad.borrow_mut().clear()
+    }
+
+    /// Passes one motion event's reports through this view's trackpad gesture recognizer.
+    pub(crate) fn take_trackpad_reports(
+        &self,
+        reports: Vec<waft_embedder::PointerReport>,
+        from_mouse: bool,
+        source_device: i32,
+        classification: crate::trackpad::Classification,
+    ) -> Vec<waft_embedder::PointerReport> {
+        self.trackpad
+            .borrow_mut()
+            .take_event(reports, from_mouse, source_device, classification)
+    }
+
+    /// Clears ongoing trackpad pans when this view's input queue is detached, returning closing
+    /// `PanZoomEnd` reports for any active classified touchpad gestures.
+    pub(crate) fn clear_trackpad(&self) -> Vec<waft_embedder::PointerReport> {
+        self.trackpad.borrow_mut().clear()
     }
 
     /// The window changed size: the picture follows it, and whatever it showed is gone.
@@ -308,6 +371,17 @@ impl AndroidView {
         if let Some(latest) = latest {
             self.draw(&latest);
         }
+    }
+
+    /// When the loop is to drop the view's renderer, which its frames have not needed for a while;
+    /// `None` while there is none to drop.
+    pub(crate) fn renderer_expiry(&self) -> Option<Instant> {
+        self.picture.borrow().renderer_expiry()
+    }
+
+    /// Drops the view's renderer if it is to be dropped by `now`.
+    pub(crate) fn drop_expired_renderer(&self, now: Instant) {
+        self.picture.borrow_mut().drop_expired_renderer(now);
     }
 
     /// Draws `scene`, its composition layers beneath it where the picture is composited.
@@ -343,6 +417,19 @@ impl AndroidView {
         if self.gesture_settings.replace(settings) != settings {
             self.gesture_settings_untold.set(true);
         }
+    }
+
+    /// Reads again how far a notch of a mouse's wheel scrolls in the activity's window.
+    pub(crate) fn refresh_scroll_factors(&self) {
+        if let Some(activity) = self.activity() {
+            self.scroll_factors
+                .set(crate::scroll_factors::read_scroll_factors(&activity));
+        }
+    }
+
+    /// The physical pixels a notch of a mouse's wheel scrolls, across and down.
+    pub(crate) fn scroll_factors(&self) -> [f64; 2] {
+        self.scroll_factors.get()
     }
 
     /// What the system says about the window now; no size while there is no window.
@@ -418,10 +505,9 @@ impl View for AndroidView {
     }
 }
 
-/// The view is its own host, which takes text through the system's keyboards, styles the bars
-/// over its activity's window and brings its task forward for the focus; this embedder has no
-/// cursor, and asks the framework about Back on the spot (`EmbedderClient::pop_route`), so it needs
-/// no word in advance.
+/// The view is its own host, which takes text through the system's keyboards, styles the bars and
+/// the pointer over its activity's window and brings its task forward for the focus; it asks the
+/// framework about Back on the spot (`EmbedderClient::pop_route`), so it needs no word in advance.
 impl ViewHost for AndroidView {
     fn text_input(&self) -> Option<&dyn TextInputHost> {
         self.text_input
@@ -429,7 +515,12 @@ impl ViewHost for AndroidView {
             .map(|text_input| text_input as &dyn TextInputHost)
     }
 
-    fn activate_system_cursor(&self, _device: i64, _kind: SystemMouseCursorKind) {}
+    /// The one icon Android has for the pointers over a window, whichever `device` it is for.
+    fn activate_system_cursor(&self, _device: i64, kind: SystemMouseCursorKind) {
+        if self.cursor.replace(Some(kind)) != Some(kind) {
+            self.show_the_cursor();
+        }
+    }
 
     /// The focus is brought to the view by bringing its task forward
     /// (`ActivityManager.AppTask.moveToFront`), which Android allows while the app has a window in

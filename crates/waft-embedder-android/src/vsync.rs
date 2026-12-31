@@ -111,7 +111,7 @@ unsafe extern "C" fn on_refresh(frame_time_nanos: i64, data: *mut c_void) {
 /// The moment `nanos` on `CLOCK_MONOTONIC` is, as an `Instant`: as far before now as the clock
 /// reads past it, and now for a moment the clock has not reached, as Flutter's Android waiter
 /// clamps a frame time ahead of now (`VsyncWaiterAndroid::OnVsyncFromNDK`).
-fn instant_of(nanos: i64) -> Instant {
+pub(crate) fn instant_of(nanos: i64) -> Instant {
     let now = Instant::now();
     let mut clock = libc::timespec {
         tv_sec: 0,

@@ -73,7 +73,8 @@ pub use clipboard::{
     DataTransferItem, FileSink, URI_LIST, WriteFuture,
 };
 pub use composition::{
-    AcceptedBuffers, AcceptedFormat, CompositionLayer, Compositor, GpuMemory, LayerPicture,
+    AcceptedBuffers, AcceptedFormat, AcquireFence, CompositionLayer, Compositor, GpuMemory,
+    LatchOutcome, LayerPicture, OnLatched, PresentOptions,
 };
 pub use cue::{
     Cue, CueAnchor, CueContent, CueImage, CueLine, CueTextAlignment, CueTextEdge, CueTextRun,
