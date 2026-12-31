@@ -276,11 +276,14 @@ fn listed_clip(env: &mut Env<'_>, context: &JObject<'_>) -> jni::errors::Result<
     }))
 }
 
-/// The types a clip's MIME type `mime` is read in: text and HTML as they are, Android's intents
-/// not at all, and anything else as the content of a URI, which is also read as its URL.
+/// The types a clip's MIME type `mime` is read in: text as it is, HTML as both HTML and its plain
+/// text (`ClipData.newHtmlText` lists only `text/html` in the description while always carrying
+/// plain text in `Item.getText()`), Android's intents not at all, and anything else as the content
+/// of a URI, which is also read as its URL.
 fn offered_as(mime: &str) -> Vec<String> {
     match mime {
-        TEXT | HTML | URI_LIST => vec![mime.to_owned()],
+        TEXT | URI_LIST => vec![mime.to_owned()],
+        HTML => vec![HTML.to_owned(), TEXT.to_owned()],
         "text/vnd.android.intent" => Vec::new(),
         _ => vec![mime.to_owned(), URI_LIST.to_owned()],
     }
@@ -554,5 +557,18 @@ fn clip_item<'local>(
             jni_sig!("(Ljava/lang/CharSequence;)V"),
             &[JValue::Object(&text)],
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn html_clips_also_offer_plain_text() {
+        assert_eq!(offered_as(HTML), vec![HTML, TEXT]);
+        assert_eq!(offered_as(TEXT), vec![TEXT]);
+        assert_eq!(offered_as("text/vnd.android.intent"), Vec::<String>::new());
+        assert_eq!(offered_as("image/png"), vec!["image/png", URI_LIST]);
     }
 }
