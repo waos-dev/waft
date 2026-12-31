@@ -240,13 +240,18 @@ impl Transaction {
     }
 
     /// Says that the buffer this transaction sets on `surface` differs from the one before it in
-    /// `region`, rectangles `[left, top, right, bottom]` in its pixels, or that all of it may where
-    /// `region` is empty. `surface` keeps the region until a transaction says another.
+    /// `region`, non-empty rectangles `[left, top, right, bottom]` in its pixels. `surface` keeps
+    /// the region until a transaction says another.
     pub(crate) fn set_damage_region(&mut self, surface: &SurfaceControl, region: &[[i32; 4]]) {
-        // One empty rectangle is all of the buffer; none at all is nothing of it
-        // (`ASurfaceTransaction_setDamageRegion` in `surface_control.cpp`).
-        const ALL_OF_IT: &[[i32; 4]] = &[[0; 4]];
-        let region = if region.is_empty() { ALL_OF_IT } else { region };
+        // SurfaceFlinger rejects transactions carrying an empty damage rectangle; callers pass the
+        // explicit full buffer rectangle instead (`surface_damage.rs`).
+        debug_assert!(
+            !region.is_empty() && region.iter().all(|[l, t, r, b]| l < r && t < b),
+            "damage region rectangles must be non-empty"
+        );
+        if region.is_empty() {
+            return;
+        }
         let rects: Vec<ARect> = region.iter().copied().map(rect).collect();
         // SAFETY: a live transaction and surface control; the rectangles live across the call,
         // which copies them, and are as many as it is told.
