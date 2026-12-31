@@ -10,10 +10,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use waft_embedder::{
-    CompositionLayer, EmbeddedView, HostWindow, IconImage, Instant, PlatformRef, RawWindowHandle,
-    Rect, RequestId, Scene, ScreenId, Size, SystemBars, SystemMouseCursorKind, TextInputHost, View,
-    ViewConstraints, ViewFocusDirection, ViewFocusState, ViewHost, ViewMetrics, ViewRef,
-    WindowConfig, WindowRef, WindowSizeLimits,
+    CompositionLayer, EmbeddedViewHandle, HostWindow, IconImage, Instant, PlatformRef,
+    RawWindowHandle, Rect, RequestId, Scene, ScreenId, Size, SystemBars, SystemMouseCursorKind,
+    TextInputHost, View, ViewConstraints, ViewDelegate, ViewFocusDirection, ViewFocusState,
+    ViewMetrics, ViewRef, WindowConfig, WindowRef, WindowSizeLimits,
 };
 
 /// How long a test that steps through time waits between its steps' checks.
@@ -100,7 +100,7 @@ pub fn take_opened_windows(
 pub struct KeptWindow {
     /// The added view's layer, which the app holds as long as the view draws into it.
     layer: Arc<dyn CompositionLayer>,
-    embedded: RefCell<Option<EmbeddedView>>,
+    embedded: RefCell<Option<EmbeddedViewHandle>>,
 }
 
 impl KeptWindow {
@@ -114,7 +114,7 @@ impl KeptWindow {
             layer,
             embedded: RefCell::default(),
         });
-        let host = KeptWindowHost {
+        let delegate = KeptWindowDelegate {
             window: Rc::downgrade(&window),
         };
         let metrics = ViewMetrics {
@@ -125,7 +125,7 @@ impl KeptWindow {
         let embedded = platform
             .view_embedder()
             .expect("the macOS host embeds views")
-            .add_view(&window.layer, metrics, Rc::new(host), None)
+            .add_view(&window.layer, metrics, Rc::new(delegate), None)
             .expect("the macOS host adds a view on a layer of its compositor's");
         window.embedded.replace(Some(embedded));
         window
@@ -133,22 +133,29 @@ impl KeptWindow {
 
     /// The window changed, as its system says.
     pub fn report_changed(&self) {
-        self.with_embedded(EmbeddedView::window_changed);
+        self.with_embedded(EmbeddedViewHandle::window_changed);
+    }
+
+    /// The window's view gained the focus, as its system says.
+    pub fn report_focused(&self) {
+        self.with_embedded(|embedded| {
+            embedded.send_focus_event(ViewFocusState::Focused, ViewFocusDirection::Undefined);
+        });
     }
 
     /// The window's user asked to close it.
     pub fn request_close(&self) {
-        self.with_embedded(EmbeddedView::request_close);
+        self.with_embedded(EmbeddedViewHandle::request_close);
     }
 
-    fn with_embedded<T>(&self, call: impl FnOnce(&EmbeddedView) -> T) -> T {
+    fn with_embedded<T>(&self, call: impl FnOnce(&EmbeddedViewHandle) -> T) -> T {
         call(self.embedded.borrow().as_ref().expect("the window is open"))
     }
 }
 
 impl HostWindow for KeptWindow {
     fn view(&self) -> ViewRef {
-        self.with_embedded(EmbeddedView::view)
+        self.with_embedded(EmbeddedViewHandle::view)
     }
 
     /// The window lets go of its view, which removes it.
@@ -196,13 +203,13 @@ impl HostWindow for KeptWindow {
     }
 }
 
-/// The host of a [`KeptWindow`]'s view, which holds the window weakly, as the window owns the
+/// The delegate of a [`KeptWindow`]'s view, which holds the window weakly, as the window owns the
 /// view's handle.
-struct KeptWindowHost {
+struct KeptWindowDelegate {
     window: Weak<KeptWindow>,
 }
 
-impl ViewHost for KeptWindowHost {
+impl ViewDelegate for KeptWindowDelegate {
     fn text_input(&self) -> Option<&dyn TextInputHost> {
         None
     }

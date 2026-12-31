@@ -25,7 +25,7 @@ use ndk::native_window::NativeWindow;
 use waft_embedder::{
     GestureSettings, RequestId, Scene, ScreenId, Size, SystemBars, SystemBarsBehavior,
     SystemMouseCursorKind, SystemUiOverlayStyle, TextInputClientId, TextInputHost, View,
-    ViewConstraints, ViewFocusDirection, ViewFocusState, ViewHost, ViewId, ViewMetrics,
+    ViewConstraints, ViewDelegate, ViewFocusDirection, ViewFocusState, ViewId, ViewMetrics,
     ViewPadding, WindowRef,
 };
 
@@ -403,7 +403,7 @@ impl View for AndroidView {
         self.draw(&scene);
     }
 
-    fn host(&self) -> &dyn ViewHost {
+    fn delegate(&self) -> &dyn ViewDelegate {
         self
     }
 
@@ -421,11 +421,11 @@ impl View for AndroidView {
     }
 }
 
-/// The view is its own host, which takes text through the system's keyboards, styles the bars
+/// The view is its own delegate, which takes text through the system's keyboards, styles the bars
 /// over its activity's window and brings its task forward for the focus; this embedder has no
 /// cursor, and asks the framework about Back on the spot (`EmbedderClient::pop_route`), so it needs
 /// no word in advance.
-impl ViewHost for AndroidView {
+impl ViewDelegate for AndroidView {
     fn text_input(&self) -> Option<&dyn TextInputHost> {
         self.text_input
             .as_ref()

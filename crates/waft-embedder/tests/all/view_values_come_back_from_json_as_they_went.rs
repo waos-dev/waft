@@ -2,18 +2,22 @@
 //! that sends them between processes needs.
 
 use std::fmt::Debug;
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use waft_embedder::{
-    AutofillConfiguration, Brightness, Contact, EditCommand, KeyData, KeyEventDeviceType,
-    KeyEventType, Locale, Matrix4, Offset, PointerDeviceKind, PointerReport, Rect, ReportedChange,
-    ScreenId, SelectionRect, Size, SmartDashesType, SmartQuotesType, SystemMouseCursorKind,
-    TextAffinity, TextCapitalization, TextDirection, TextEditingValue, TextInputAction,
-    TextInputClientId, TextInputConfiguration, TextInputType, TextRange, TextSelection,
-    TitleBarArea, ViewConstraints, ViewFocusDirection, ViewFocusEvent, ViewFocusState, ViewId,
-    ViewMetrics, ViewPadding,
+    AutofillConfiguration, Brightness, Contact, EditCommand, IconImage, KeyData,
+    KeyEventDeviceType, KeyEventType, LinuxWindowConfig, Locale, MacosTitleBar, MacosWindowConfig,
+    Matrix4, Offset, PointerDeviceKind, PointerReport, Rect, ReportedChange, ScreenId,
+    SelectionRect, Size, SmartDashesType, SmartQuotesType, SystemMouseCursorKind, TextAffinity,
+    TextCapitalization, TextDirection, TextEditingValue, TextInputAction, TextInputClientId,
+    TextInputConfiguration, TextInputType, TextRange, TextSelection, TitleBarAction, TitleBarArea,
+    ViewConstraints, ViewFocusDirection, ViewFocusEvent, ViewFocusState, ViewId, ViewMetrics,
+    ViewPadding, WindowBackground, WindowConfig, WindowLevel, WindowsIconResource, WindowsRelaunch,
+    WindowsWindowConfig,
 };
 
 fn through_json<T: Serialize + DeserializeOwned>(value: &T) -> T {
@@ -179,4 +183,45 @@ fn a_text_input_geometry_comes_back() {
 #[test]
 fn an_edit_command_comes_back() {
     assert_comes_back(EditCommand::SelectAll);
+}
+
+#[test]
+fn a_window_config_and_its_parts_come_back() {
+    assert_comes_back(TitleBarAction::Maximize);
+    assert_comes_back(WindowConfig {
+        title: "Editor".to_owned(),
+        icon: Some(IconImage {
+            width: 1,
+            height: 1,
+            rgba: Arc::from([255, 0, 128, 255]),
+            template: true,
+        }),
+        size: [1200.0, 800.0],
+        position: Some([100.0, 80.0]),
+        decorations: true,
+        resizable: false,
+        level: WindowLevel::AlwaysOnTop,
+        all_desktops: true,
+        background: WindowBackground::Glass,
+        shadow: false,
+        visible: false,
+        macos: MacosWindowConfig {
+            title_bar: MacosTitleBar::Hidden { height: 38.0 },
+        },
+        windows: WindowsWindowConfig {
+            app_user_model_id: Some("dev.waos.app.editor".to_owned()),
+            relaunch: Some(WindowsRelaunch {
+                command: "waos --app editor".to_owned(),
+                display_name: "Editor".to_owned(),
+                icon: Some(WindowsIconResource {
+                    path: PathBuf::from("editor.ico"),
+                    index: 0,
+                }),
+            }),
+        },
+        linux: LinuxWindowConfig {
+            app_id: Some("dev.waos.app.editor".to_owned()),
+            activation_token: Some("tok-1".to_owned()),
+        },
+    });
 }

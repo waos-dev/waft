@@ -34,8 +34,7 @@ mod client {
     use std::time::Duration;
 
     use waft_embedder::{
-        AppLifecycleState, EmbedderClient, Frame, KeyData, PlatformRef, PointerReport,
-        ViewFocusDirection, ViewFocusEvent, ViewFocusState, ViewId,
+        AppLifecycleState, EmbedderClient, Frame, KeyData, PlatformRef, PointerReport, ViewId,
     };
 
     use crate::TEST;
@@ -44,7 +43,6 @@ mod client {
     /// Keeps a window around a view it adds, gives the view the focus, and, once the framework
     /// heard everything sent before the window's change, looks at the lifecycle state it heard.
     pub(crate) struct FocusingClient {
-        platform: PlatformRef,
         window: Rc<KeptWindow>,
         heard: Option<AppLifecycleState>,
     }
@@ -53,7 +51,6 @@ mod client {
         pub(crate) fn new(platform: PlatformRef) -> FocusingClient {
             let window = KeptWindow::open(&platform);
             FocusingClient {
-                platform,
                 window,
                 heard: None,
             }
@@ -65,15 +62,8 @@ mod client {
 
         fn wake(&mut self, _elapsed: Duration) {}
 
-        fn view_added(&mut self, id: ViewId) {
-            self.platform
-                .view_embedder()
-                .expect("the macOS host embeds views")
-                .send_view_focus_event(ViewFocusEvent {
-                    view_id: id,
-                    state: ViewFocusState::Focused,
-                    direction: ViewFocusDirection::Undefined,
-                });
+        fn view_added(&mut self, _id: ViewId) {
+            self.window.report_focused();
             self.window.report_changed();
         }
 

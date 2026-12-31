@@ -108,6 +108,10 @@ pub trait EmbedderClient {
 
     /// Flutter `PlatformDispatcher.onKeyData`.
     ///
+    /// It names no view, as Flutter's `FlutterKeyEvent` names none: the framework has one keyboard
+    /// for all its views, which records every press and release, and gives a key to its focus,
+    /// which [`view_focus_changed`](Self::view_focus_changed) moves between them.
+    ///
     /// Returns whether the framework handled the event; a host that shares the
     /// keyboard with other native components should not propagate a handled one.
     fn key_data(&mut self, data: KeyData) -> bool;
@@ -123,7 +127,7 @@ pub trait EmbedderClient {
     /// framework in advance whether it handles back at all, because the answer cannot
     /// cross its channel in time. This call answers on the spot instead; a host that cannot ask
     /// on the spot hears it in advance through
-    /// [`ViewHost::set_framework_handles_back`](crate::ViewHost::set_framework_handles_back).
+    /// [`ViewDelegate::set_framework_handles_back`](crate::ViewDelegate::set_framework_handles_back).
     fn pop_route(&mut self, view: ViewId) -> bool {
         let _ = view;
         false

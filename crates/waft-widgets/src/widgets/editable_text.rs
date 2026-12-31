@@ -7820,11 +7820,11 @@ mod tests {
                 waft_test::TestWindow::around(view, waft_embedder::WindowConfig::default())
             };
             let [window, other_window] = [Self::WINDOW, Self::OTHER_WINDOW].map(window_of);
-            let host = waft_test::TestViewHost::in_window(Rc::clone(&window) as _);
+            let delegate = waft_test::TestViewDelegate::in_window(Rc::clone(&window) as _);
             let embedded: waft_embedder::ViewRef = Rc::new(
                 waft_test::TestView::new(400.0, 300.0)
                     .with_id(Self::EMBEDDED)
-                    .with_host(Rc::new(host)),
+                    .with_delegate(Rc::new(delegate)),
             );
             let platform = waft_test::TestPlatform::new()
                 .with_clipboard(Rc::new(waft_test::MockClipboard::new()))
@@ -8114,7 +8114,7 @@ mod tests {
     fn selection_rects_sent(tester: &WidgetTester) -> Vec<Vec<SelectionRect>> {
         tester
             .view()
-            .test_host()
+            .test_delegate()
             .text_input_calls()
             .into_iter()
             .filter_map(|call| match call {

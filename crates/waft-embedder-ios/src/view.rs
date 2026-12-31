@@ -26,7 +26,7 @@ use objc2_ui_kit::{
 };
 use waft_embedder::{
     Brightness, RequestId, Scene, ScreenId, Size, SystemMouseCursorKind, TextInputHost, View,
-    ViewFocusDirection, ViewFocusState, ViewHost, ViewId, ViewMetrics, ViewPadding, WindowRef,
+    ViewDelegate, ViewFocusDirection, ViewFocusState, ViewId, ViewMetrics, ViewPadding, WindowRef,
 };
 
 use crate::gpu::Gpu;
@@ -351,7 +351,7 @@ impl View for IosView {
         self.draw(&scene);
     }
 
-    fn host(&self) -> &dyn ViewHost {
+    fn delegate(&self) -> &dyn ViewDelegate {
         self
     }
 
@@ -373,9 +373,9 @@ impl View for IosView {
     }
 }
 
-/// The view is its own host, which takes text through the system's keyboards. iOS shows no cursor
-/// a view picks, and a phone has no focus to move to a view; Back is no key on iOS.
-impl ViewHost for IosView {
+/// The view is its own delegate, which takes text through the system's keyboards. iOS shows no
+/// cursor a view picks, and a phone has no focus to move to a view; Back is no key on iOS.
+impl ViewDelegate for IosView {
     fn text_input(&self) -> Option<&dyn TextInputHost> {
         Some(&self.text_input)
     }

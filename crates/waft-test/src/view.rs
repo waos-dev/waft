@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use waft_embedder::{
     GestureSettings, RequestId, Scene, ScreenId, Size, TitleBarArea, View, ViewConstraints,
-    ViewHost, ViewId, ViewMetrics, ViewPadding, WindowRef,
+    ViewDelegate, ViewId, ViewMetrics, ViewPadding, WindowRef,
 };
 
 use crate::TestWindow;
-use crate::view_host::TestViewHost;
+use crate::view_delegate::TestViewDelegate;
 
 /// The id of a [`TestView`] given none: the view of a test with one, as the engine numbers
 /// Flutter's implicit view.
@@ -21,9 +21,10 @@ pub const IMPLICIT_VIEW_ID: ViewId = ViewId(0);
 pub type MetricsListener = Rc<dyn Fn(ViewId)>;
 
 /// A view that counts the scenes presented to it, keeps the last and the size it came at, shows
-/// none, and records what it asks of the system in its host: `flutter_test`'s `TestFlutterView`.
-/// A frame of a size other than the view had is heard by its host
-/// ([`ViewHost::view_size_changed`]), as a host that shows views sized to their content tells it.
+/// none, and records what it asks of the system in its delegate: `flutter_test`'s
+/// `TestFlutterView`. A frame of a size other than the view had is heard by its delegate
+/// ([`ViewDelegate::view_size_changed`]), as a host that shows views sized to their content tells
+/// it.
 ///
 /// Its metrics are what it was made with until a test sets one; each setter, and each `reset_*`
 /// that puts a metric back to what the view was made with, tells the [`MetricsListener`], as
@@ -47,10 +48,10 @@ pub struct TestView {
     /// The window the view is in, until it closes; held weakly, since the window holds the view.
     window: RefCell<Option<Weak<TestWindow>>>,
     /// What the view asks of the system, recorded.
-    host: TestViewHost,
-    /// The host the app gave a view it added, which takes what the view asks of the system in
-    /// place of `host`.
-    app_host: Option<Rc<dyn ViewHost>>,
+    delegate: TestViewDelegate,
+    /// The delegate the app gave a view it added, which takes what the view asks of the system in
+    /// place of `delegate`.
+    app_delegate: Option<Rc<dyn ViewDelegate>>,
     /// Whether the app removed the view it added, which is in no window from now on.
     removed: Cell<bool>,
 }
@@ -88,8 +89,8 @@ impl TestView {
             request_id: None,
             initial_data: None,
             window: RefCell::new(None),
-            host: TestViewHost::default(),
-            app_host: None,
+            delegate: TestViewDelegate::default(),
+            app_delegate: None,
             removed: Cell::new(false),
         }
     }
@@ -107,10 +108,10 @@ impl TestView {
         self
     }
 
-    /// The same view asking what it asks of the system of `host`, as a view the app adds on a
-    /// layer does; its own [`test_host`](Self::test_host) hears nothing then.
-    pub fn with_host(mut self, host: Rc<dyn ViewHost>) -> TestView {
-        self.app_host = Some(host);
+    /// The same view asking what it asks of the system of `delegate`, as a view the app adds on a
+    /// layer does; its own [`test_delegate`](Self::test_delegate) hears nothing then.
+    pub fn with_delegate(mut self, delegate: Rc<dyn ViewDelegate>) -> TestView {
+        self.app_delegate = Some(delegate);
         self
     }
 
@@ -259,11 +260,11 @@ impl TestView {
         self.last_frame_size.get()
     }
 
-    /// The view's host, which records the cursors shown over the view, the focus requested for it,
-    /// what its text input was asked, what the framework said of handling Back in it and the bars'
-    /// styles set over it.
-    pub fn test_host(&self) -> &TestViewHost {
-        &self.host
+    /// The view's delegate, which records the cursors shown over the view, the focus requested for
+    /// it, what its text input was asked, what the framework said of handling Back in it and the
+    /// bars' styles set over it.
+    pub fn test_delegate(&self) -> &TestViewDelegate {
+        &self.delegate
     }
 
     /// The window the view is in, until it closes, with what it records: what `View::window`
@@ -278,7 +279,7 @@ impl TestView {
     }
 
     /// The app removed the view it added, as it dropped the view's handle: the view is in no
-    /// window from now on, not even its host's, while the framework may still hold it.
+    /// window from now on, not even its delegate's, while the framework may still hold it.
     pub(crate) fn remove(&self) {
         self.removed.set(true);
     }
@@ -325,12 +326,12 @@ impl View for TestView {
         *self.last_scene.borrow_mut() = Some(scene);
         self.last_frame_size.set(Some(size));
         if self.size.replace(size) != size {
-            self.host().view_size_changed(size);
+            self.delegate().view_size_changed(size);
         }
     }
 
-    fn host(&self) -> &dyn ViewHost {
-        self.app_host.as_deref().unwrap_or(&self.host)
+    fn delegate(&self) -> &dyn ViewDelegate {
+        self.app_delegate.as_deref().unwrap_or(&self.delegate)
     }
 
     fn initial_data(&self) -> Option<String> {
@@ -341,7 +342,7 @@ impl View for TestView {
         self.request_id
     }
 
-    /// The test's window around the view, else the window the host the app gave keeps around
+    /// The test's window around the view, else the window the app's delegate keeps around
     /// it, until the app removes the view.
     fn window(&self) -> Option<WindowRef> {
         if self.removed.get() {
@@ -349,7 +350,7 @@ impl View for TestView {
         }
         match self.test_window() {
             Some(window) => Some(window as WindowRef),
-            None => self.host().window(),
+            None => self.delegate().window(),
         }
     }
 }
@@ -361,15 +362,17 @@ mod tests {
     use waft_embedder::{View, WindowConfig, WindowRef};
 
     use super::TestView;
-    use crate::{TestViewHost, TestWindow};
+    use crate::{TestViewDelegate, TestWindow};
 
     #[test]
     fn a_view_the_app_added_is_in_the_window_its_host_keeps() {
         let kept: WindowRef =
             TestWindow::around(TestView::new(300.0, 200.0), WindowConfig::default());
-        let host = TestViewHost::in_window(Rc::clone(&kept));
-        let added = TestView::new(200.0, 100.0).with_host(Rc::new(host));
-        let window = added.window().expect("the view is in its host's window");
+        let delegate = TestViewDelegate::in_window(Rc::clone(&kept));
+        let added = TestView::new(200.0, 100.0).with_delegate(Rc::new(delegate));
+        let window = added
+            .window()
+            .expect("the view is in its delegate's window");
         assert!(Rc::ptr_eq(&window, &kept));
     }
 
@@ -377,7 +380,8 @@ mod tests {
     fn a_view_the_app_removed_is_in_no_window() {
         let kept: WindowRef =
             TestWindow::around(TestView::new(300.0, 200.0), WindowConfig::default());
-        let added = TestView::new(200.0, 100.0).with_host(Rc::new(TestViewHost::in_window(kept)));
+        let added =
+            TestView::new(200.0, 100.0).with_delegate(Rc::new(TestViewDelegate::in_window(kept)));
         added.remove();
         assert!(added.window().is_none());
     }

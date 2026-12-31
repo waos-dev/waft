@@ -9,8 +9,8 @@ use waft_embedder::{
     Brightness, Clipboard, Dispatcher, FileDialogs, HttpClient, ImageCodecFuture, Matrix4,
     NotificationActivation, Notifications, Offset, Opener, Platform, Rect, Screen, Screens,
     SignedDuration, Size, SnapshotDelegate, SystemMouseCursorKind, TargetPlatform,
-    TextEditingValue, TextInputClientId, TextInputConfiguration, TextInputHost, View,
-    ViewFocusDirection, ViewFocusState, ViewHost, ViewId, ViewMetrics, ViewRef,
+    TextEditingValue, TextInputClientId, TextInputConfiguration, TextInputHost, View, ViewDelegate,
+    ViewFocusDirection, ViewFocusState, ViewId, ViewMetrics, ViewRef,
 };
 use web_sys::HtmlCanvasElement;
 use web_time::Instant;
@@ -311,8 +311,8 @@ impl Screens for WebPlatform {
     }
 }
 
-/// The page's canvas's view, and its own host: the canvas shows its cursor, and the page's field
-/// edits its text (`text_input.rs`).
+/// The page's canvas's view, and its own delegate: the canvas shows its cursor, and the page's
+/// field edits its text (`text_input.rs`).
 pub struct WebView {
     canvas: HtmlCanvasElement,
     metrics: Cell<ViewMetrics>,
@@ -376,12 +376,12 @@ impl View for WebView {
             .present(&waft_embedder::slices(&scene, |_| None).picture_with_room());
     }
 
-    fn host(&self) -> &dyn ViewHost {
+    fn delegate(&self) -> &dyn ViewDelegate {
         self
     }
 }
 
-impl ViewHost for WebView {
+impl ViewDelegate for WebView {
     fn text_input(&self) -> Option<&dyn TextInputHost> {
         Some(self)
     }

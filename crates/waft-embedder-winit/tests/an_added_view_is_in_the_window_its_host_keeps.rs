@@ -101,7 +101,7 @@ mod client {
                 .window()
                 .is_some_and(|its| Rc::ptr_eq(&its, &window))
             {
-                support::fail(TEST, "the added view does not answer its host's window");
+                support::fail(TEST, "the added view does not answer its delegate's window");
             }
             self.window.report_changed();
         }
@@ -125,7 +125,7 @@ mod client {
                 support::fail(TEST, "the view was removed before its window closed");
             }
             if self.added.window().is_some() {
-                support::fail(TEST, "the removed view still answers its host's window");
+                support::fail(TEST, "the removed view still answers its delegate's window");
             }
             support::pass(TEST);
         }

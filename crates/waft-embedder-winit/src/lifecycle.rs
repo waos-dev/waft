@@ -6,7 +6,7 @@
 //! framework fills in the states between, as Flutter's `ServicesBinding` does.
 //!
 //! The application is more than this process's windows: a view the app added in a window it keeps
-//! (`ViewHost::window`), as one another process shows, is as much in front or in sight as its
+//! (`ViewDelegate::window`), as one another process shows, is as much in front or in sight as its
 //! window is, which only the app knows and says.
 
 use std::collections::BTreeSet;

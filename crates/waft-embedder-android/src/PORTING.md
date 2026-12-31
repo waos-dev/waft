@@ -68,7 +68,7 @@ Host implementation. Flutter analogue: the engine's Android embedder under
 
 ## chrome.rs / view.rs → the Android embedder's `PlatformPlugin`
 
-- Change: the system bars' style, and whether they hide, are the view's (`SystemBars::set_overlay_style`, `hide`, `show`, from `ViewHost::system_bars`), applied to its activity's window and again to each activity Android makes for the view, and the app's switcher description is what every view's task shows where its window has no title of its own; Flutter's plugin styles its one activity's window and applies its style again as the activity resumes.
+- Change: the system bars' style, and whether they hide, are the view's (`SystemBars::set_overlay_style`, `hide`, `show`, from `ViewDelegate::system_bars`), applied to its activity's window and again to each activity Android makes for the view, and the app's switcher description is what every view's task shows where its window has no title of its own; Flutter's plugin styles its one activity's window and applies its style again as the activity resumes.
   Reason: platform — each activity's window has its own bars, and each task its own card.
   Affect: two tasks of one app keep their own bars' style and their own card.
 
@@ -191,7 +191,7 @@ Host implementation. Flutter analogue: the engine's Android embedder under
 - Haptics. Trigger: an app that needs them, which is Java code of the activity's own, as Flutter's is.
 - The framework's key events, Android's keys mapped to Flutter's: until then every key but back is left to the text input view, which types it into the field that takes text, deleting, moving the caret and acting on enter as Flutter's framework would, and to the system, which sets the volume. Trigger: a shortcut, such as select all, or an app that reads keys on Android.
 - The keyboard's own cut, copy, paste and select all, the images it commits, autofill, hint locales and the delta model, which Flutter's text input plugin takes. Trigger: an app that needs one.
-- The predictive back gesture, with its peek animation, whose registration (`OnBackInvokedCallback`) `ViewHost::set_framework_handles_back` would drive; the host asks `pop_route(view)` on the spot, so it drops that notice. Trigger: a Java activity that registers with the system's back callback; the plain back button already pops.
+- The predictive back gesture, with its peek animation, whose registration (`OnBackInvokedCallback`) `ViewDelegate::set_framework_handles_back` would drive; the host asks `pop_route(view)` on the spot, so it drops that notice. Trigger: a Java activity that registers with the system's back callback; the plain back button already pops.
 - Deep links, which Flutter carries beside the back button. Trigger: an app that opens on a route the system names.
 - A window moved and sized by the app, and whether one is occluded, as Android's desktop windowing would allow. Trigger: an app that manages its windows on Android in desktop windowing.
 

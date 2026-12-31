@@ -36,10 +36,10 @@ mod client {
     use std::time::Duration;
 
     use waft_embedder::{
-        ClipboardEvent, CompositionLayer, EditCommand, EmbeddedView, EmbedderClient, Frame,
+        ClipboardEvent, CompositionLayer, EditCommand, EmbeddedViewHandle, EmbedderClient, Frame,
         KeyData, KeyEventDeviceType, KeyEventType, KeyReply, PlatformRef, PointerReport,
         SystemMouseCursorKind, TextEditingValue, TextInputAction, TextInputClientId, TextInputHost,
-        ViewConstraints, ViewFocusDirection, ViewFocusState, ViewHost, ViewId, ViewMetrics,
+        ViewConstraints, ViewDelegate, ViewFocusDirection, ViewFocusState, ViewId, ViewMetrics,
     };
 
     use crate::TEST;
@@ -63,10 +63,10 @@ mod client {
         EditCommand(EditCommand),
     }
 
-    /// A host that asks nothing of the system.
-    struct SilentHost;
+    /// A delegate that asks nothing of the system.
+    struct SilentDelegate;
 
-    impl ViewHost for SilentHost {
+    impl ViewDelegate for SilentDelegate {
         fn text_input(&self) -> Option<&dyn TextInputHost> {
             None
         }
@@ -87,7 +87,7 @@ mod client {
         /// The added view's layer, which the app holds as long as the view draws into it.
         _layer: Arc<dyn CompositionLayer>,
         /// The added view's handle, which the app holds as long as the view is to live.
-        embedded: EmbeddedView,
+        embedded: EmbeddedViewHandle,
         added: Option<ViewId>,
         heard: Vec<Heard>,
         /// Whether the framework handled each forwarded key, as the app heard it.
@@ -103,7 +103,7 @@ mod client {
             let embedded = platform
                 .view_embedder()
                 .expect("the macOS host embeds views")
-                .add_view(&layer, metrics(), Rc::new(SilentHost), None)
+                .add_view(&layer, metrics(), Rc::new(SilentDelegate), None)
                 .expect("the macOS host adds a view on a layer of its compositor's");
             ForwardingClient {
                 platform,
@@ -116,18 +116,14 @@ mod client {
         }
 
         fn forward_input(&self) {
-            let embedder = self
-                .platform
-                .view_embedder()
-                .expect("the macOS host embeds views");
+            let view = &self.embedded;
             for key in [HANDLED_KEY, LEFT_KEY] {
                 let answers = Rc::clone(&self.answers);
-                embedder.send_key_data(
+                view.send_key_data(
                     key_down(key),
                     KeyReply::new(move |handled| answers.borrow_mut().push(handled)),
                 );
             }
-            let view = &self.embedded;
             view.send_text_input_editing_value(CLIENT, TextEditingValue::new().text("typed"));
             view.send_text_input_action(CLIENT, TextInputAction::Done);
             view.send_text_input_closed(CLIENT);

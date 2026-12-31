@@ -1,5 +1,5 @@
-//! A view's host that does what a test reads back: it records the cursors shown over its view, the
-//! focus requested for it, what its text input was asked, what the framework said of handling
+//! A view's delegate that does what a test reads back: it records the cursors shown over its view,
+//! the focus requested for it, what its text input was asked, what the framework said of handling
 //! Back in it and the bars' styles set over it, and moves nothing.
 
 use std::cell::RefCell;
@@ -7,33 +7,33 @@ use std::cell::RefCell;
 use waft_embedder::{
     Matrix4, Rect, SelectionRect, Size, SystemBars, SystemBarsBehavior, SystemMouseCursorKind,
     SystemUiOverlayStyle, TextEditingValue, TextInputClientId, TextInputConfiguration,
-    TextInputHost, ViewFocusDirection, ViewFocusState, ViewHost, WindowRef,
+    TextInputHost, ViewDelegate, ViewFocusDirection, ViewFocusState, WindowRef,
 };
 
-/// A view's host that records what the view asks of the system, as `flutter_test`'s
+/// A view's delegate that records what the view asks of the system, as `flutter_test`'s
 /// `TestTextInput` logs the text input channel and its tests log `SystemChannels.mouseCursor`,
 /// `SystemChannels.navigation`'s `setFrameworkHandlesBack` and `SystemChannels.platform`'s
 /// overlay style.
 #[derive(Default)]
-pub struct TestViewHost {
+pub struct TestViewDelegate {
     cursors: RefCell<Vec<(i64, SystemMouseCursorKind)>>,
     focus_requests: RefCell<Vec<(ViewFocusState, ViewFocusDirection)>>,
     text_input: RecordingTextInput,
     framework_handles_back: RefCell<Vec<bool>>,
     overlay_styles: RefCell<Vec<SystemUiOverlayStyle>>,
     bars_shown: RefCell<Vec<BarsShown>>,
-    /// The window the host keeps around the view, for a view the app adds.
+    /// The window the delegate keeps around the view, for a view the app adds.
     window: Option<WindowRef>,
 }
 
-impl TestViewHost {
-    /// A host that keeps `window` around its view, or shows the view in `window` beside the
+impl TestViewDelegate {
+    /// A delegate that keeps `window` around its view, or shows the view in `window` beside the
     /// window's own: for a view the app adds
-    /// ([`TestView::with_host`](crate::TestView::with_host)).
-    pub fn in_window(window: WindowRef) -> TestViewHost {
-        TestViewHost {
+    /// ([`TestView::with_delegate`](crate::TestView::with_delegate)).
+    pub fn in_window(window: WindowRef) -> TestViewDelegate {
+        TestViewDelegate {
             window: Some(window),
-            ..TestViewHost::default()
+            ..TestViewDelegate::default()
         }
     }
 
@@ -53,7 +53,7 @@ impl TestViewHost {
     }
 
     /// Each value the framework said of whether it handles back in the view
-    /// (`ViewHost::set_framework_handles_back`), oldest first.
+    /// (`ViewDelegate::set_framework_handles_back`), oldest first.
     pub fn framework_handles_back(&self) -> Vec<bool> {
         self.framework_handles_back.borrow().clone()
     }
@@ -71,14 +71,14 @@ impl TestViewHost {
     }
 }
 
-/// Whether the bars over a [`TestViewHost`]'s view were hidden, and how, or shown.
+/// Whether the bars over a [`TestViewDelegate`]'s view were hidden, and how, or shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BarsShown {
     Hidden(SystemBarsBehavior),
     Shown,
 }
 
-impl ViewHost for TestViewHost {
+impl ViewDelegate for TestViewDelegate {
     fn text_input(&self) -> Option<&dyn TextInputHost> {
         Some(&self.text_input)
     }
@@ -104,7 +104,7 @@ impl ViewHost for TestViewHost {
     }
 }
 
-impl SystemBars for TestViewHost {
+impl SystemBars for TestViewDelegate {
     fn set_overlay_style(&self, style: &SystemUiOverlayStyle) {
         self.overlay_styles.borrow_mut().push(*style);
     }
@@ -120,7 +120,7 @@ impl SystemBars for TestViewHost {
     }
 }
 
-/// What a [`TestViewHost`]'s text input was asked.
+/// What a [`TestViewDelegate`]'s text input was asked.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TextInputCall {
     SetClient(TextInputClientId, TextInputConfiguration),

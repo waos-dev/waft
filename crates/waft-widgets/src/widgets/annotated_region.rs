@@ -104,13 +104,13 @@ mod tests {
 
     /// Pumps `child`, whose one frame is where the system's bars are styled from the tree, with
     /// the microtask that sends the style, as Dart's `SystemChrome` sends it. Answers what the
-    /// view's host was told.
+    /// view's delegate was told.
     fn styles_of_one_frame(
         tester: &mut WidgetTester,
         child: WidgetRef,
     ) -> Vec<SystemUiOverlayStyle> {
         tester.pump_widget(child);
-        tester.view().test_host().overlay_styles()
+        tester.view().test_delegate().overlay_styles()
     }
 
     /// The whole view annotated with one style, so both the status bar and the navigation

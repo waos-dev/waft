@@ -236,8 +236,8 @@ impl Display for KeyData {
 }
 
 /// The answer to one key event the app forwarded to the framework
-/// ([`ViewEmbedder::send_key_data`](crate::ViewEmbedder::send_key_data)): whether the framework
-/// handled it, as Flutter's `FlutterKeyEventCallback` hears. It is answered once; dropped
+/// ([`EmbeddedViewHandle::send_key_data`](crate::EmbeddedViewHandle::send_key_data)): whether the
+/// framework handled it, as Flutter's `FlutterKeyEventCallback` hears. It is answered once; dropped
 /// unanswered, as by a host that shuts down before the framework sees the key, it answers not
 /// handled, so the key goes on to what the app does with keys the framework leaves.
 pub struct KeyReply(Option<Box<dyn FnOnce(bool)>>);

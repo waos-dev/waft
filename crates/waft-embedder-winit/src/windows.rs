@@ -20,7 +20,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use waft_embedder::{
-    RequestId, View, ViewConstraints, ViewHost, ViewId, ViewMetrics, ViewPadding, WindowConfig,
+    RequestId, View, ViewConstraints, ViewDelegate, ViewId, ViewMetrics, ViewPadding, WindowConfig,
     WindowLevel, WindowRef,
 };
 use winit::dpi::{LogicalPosition, LogicalSize};
@@ -35,7 +35,7 @@ use crate::os::capabilities::{NativeComposition, SystemDrags, WindowChrome, Wind
 use crate::os::{System, TrackpadTouchObserver, ViewLayer, VisibilityNotices, WindowHold};
 use crate::screens::screen_of;
 use crate::view::WinitView;
-use crate::view_host::WindowViewHost;
+use crate::view_delegate::WindowViewDelegate;
 use crate::views::Views;
 
 /// A window with its view, as the registry answers it.
@@ -43,8 +43,8 @@ use crate::views::Views;
 pub(crate) struct OpenWindow {
     pub(crate) window: Arc<dyn Window>,
     pub(crate) view: Rc<WinitView>,
-    /// The view's host, the window's: it takes the window's keys and input methods.
-    pub(crate) host: Rc<WindowViewHost>,
+    /// The view's delegate, the window's: it takes the window's keys and input methods.
+    pub(crate) delegate: Rc<WindowViewDelegate>,
     /// The app's handle on the window, through which it closes it.
     pub(crate) handle: Rc<WinitWindow>,
 }
@@ -83,8 +83,8 @@ struct WindowEntry {
     _observers: WindowObservers,
     window: Arc<dyn Window>,
     view: Rc<WinitView>,
-    /// The view's host, which the window's code made with the view.
-    host: Rc<WindowViewHost>,
+    /// The view's delegate, which the window's code made with the view.
+    delegate: Rc<WindowViewDelegate>,
     handle: Rc<WinitWindow>,
 }
 
@@ -114,7 +114,7 @@ impl Windows {
             _observers: observers,
             window: open.window,
             view: open.view,
-            host: open.host,
+            delegate: open.delegate,
             handle: open.handle,
         };
         assert!(
@@ -178,7 +178,7 @@ impl WindowEntry {
         OpenWindow {
             window: Arc::clone(&self.window),
             view: Rc::clone(&self.view),
-            host: Rc::clone(&self.host),
+            delegate: Rc::clone(&self.delegate),
             handle: self.handle.clone(),
         }
     }
@@ -193,12 +193,12 @@ pub(crate) struct RequestedWindow {
     pub initial_data: Option<String>,
 }
 
-/// Makes the windows' views, which share the one device they draw with, their hosts and their
+/// Makes the windows' views, which share the one device they draw with, their delegates and their
 /// windows.
 pub(crate) struct ViewMaker {
     /// One device for every view, made at the first draw if no image made it before.
     gpu: LazyGpu,
-    /// Where the views' hosts and the windows' handles send their requests, to the loop.
+    /// Where the views' delegates and the windows' handles send their requests, to the loop.
     requests: Rc<AppRequests>,
     /// What the app tells Linux's desktops, its app id among it, which every window carries.
     linux: LinuxSettings,
@@ -214,7 +214,7 @@ impl ViewMaker {
     }
 
     /// The window `window_request` asked for, with its view, numbered by `views`, carrying its
-    /// request's id and initial data, the view's host, and the window's handle, which sends its
+    /// request's id and initial data, the view's delegate, and the window's handle, which sends its
     /// `close` to the loop.
     pub(crate) fn make_requested(
         &self,
@@ -224,12 +224,12 @@ impl ViewMaker {
     ) -> Result<OpenedWindow, String> {
         let config = &window_request.config;
         let window = self.open_window(event_loop, config)?;
-        let (view, host) = self.view(views.take_id(), config);
+        let (view, delegate) = self.view(views.take_id(), config);
         let view = Rc::new(view.with_request(
             window_request.request_id,
             window_request.initial_data.clone(),
         ));
-        let (view_layer, hold) = hold_view(&window, &host);
+        let (view_layer, hold) = hold_view(&window, &delegate);
         let handle = Rc::new(WinitWindow::new(
             window.id(),
             Arc::downgrade(&window),
@@ -241,7 +241,7 @@ impl ViewMaker {
         let open = OpenWindow {
             window,
             view,
-            host,
+            delegate,
             handle,
         };
         Ok(OpenedWindow {
@@ -267,25 +267,25 @@ impl ViewMaker {
     }
 
     /// The view numbered `id`, drawing with the device every view shares, for a window
-    /// configured as `config`, with the host the window's code makes for it.
-    fn view(&self, id: ViewId, config: &WindowConfig) -> (WinitView, Rc<WindowViewHost>) {
-        let host = Rc::new(WindowViewHost::new(id, Rc::clone(&self.requests)));
+    /// configured as `config`, with the delegate the window's code makes for it.
+    fn view(&self, id: ViewId, config: &WindowConfig) -> (WinitView, Rc<WindowViewDelegate>) {
+        let delegate = Rc::new(WindowViewDelegate::new(id, Rc::clone(&self.requests)));
         let view = WinitView::new(
             id,
             &self.gpu,
             config.background.sees_through(),
-            Rc::clone(&host) as Rc<dyn ViewHost>,
+            Rc::clone(&delegate) as Rc<dyn ViewDelegate>,
         );
-        (view, host)
+        (view, delegate)
     }
 }
 
-/// `window` holds the view whose host is `host` from now on: it makes the layer the view is to
-/// draw into and places it in itself, and its input methods are the host's. Answers the layer and
-/// the window's hold on it.
-fn hold_view(window: &Arc<dyn Window>, host: &WindowViewHost) -> (ViewLayer, WindowHold) {
+/// `window` holds the view whose delegate is `delegate` from now on: it makes the layer the view is
+/// to draw into and places it in itself, and its input methods are the delegate's. Answers the
+/// layer and the window's hold on it.
+fn hold_view(window: &Arc<dyn Window>, delegate: &WindowViewDelegate) -> (ViewLayer, WindowHold) {
     let layer_and_hold = System::view_layer_in(window);
-    host.attach(window);
+    delegate.attach(window);
     layer_and_hold
 }
 

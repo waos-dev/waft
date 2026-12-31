@@ -17,7 +17,7 @@ test-support = ["dep:pollster", "valo-codec", "valo-codec-software/default"]
 valo-codec = ["dep:valo-codec"]
 # Serde's derives for the values a host gives a view and takes from it, for an app that sends them
 # between processes; valo's for the transform a text input's geometry carries (`Matrix4`).
-serde = ["dep:serde", "valo/serde"]
+serde = ["dep:serde", "serde/rc", "valo/serde"]
 
 [dependencies]
 # A body's bytes, shared when it is sent again.

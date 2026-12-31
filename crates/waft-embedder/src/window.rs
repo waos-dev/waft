@@ -35,6 +35,7 @@ use crate::{IconImage, Rect, ScreenId, Size, ViewRef};
 /// What no option expresses is set through the window's
 /// [`native_handle`](HostWindow::native_handle).
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct WindowConfig {
     pub title: String,
     /// The window's own icon, where the system shows one for a window rather than for the app:
@@ -88,12 +89,14 @@ impl Default for WindowConfig {
 
 /// What a window offers on macOS alone.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct MacosWindowConfig {
     pub title_bar: MacosTitleBar,
 }
 
 /// The title bar of a macOS window.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum MacosTitleBar {
     /// The system's, with the window's title in it.
     #[default]
@@ -109,6 +112,7 @@ pub enum MacosTitleBar {
 /// What a window offers on Windows alone: the app it is on the taskbar, which one process may give
 /// each of its windows apart, and what a pin of it starts.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct WindowsWindowConfig {
     /// The window's own AppUserModelID (`System.AppUserModel.ID`): the taskbar groups the window
     /// with that app's, apart from the process's, and pins it as that app. The process's ID where
@@ -122,6 +126,7 @@ pub struct WindowsWindowConfig {
 /// What a pin of a window starts, and how the pin shows (`System.AppUserModel.RelaunchCommand`,
 /// `RelaunchDisplayNameResource`, `RelaunchIconResource`).
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct WindowsRelaunch {
     /// The whole command line a pin runs, its program quoted where its path has spaces.
     pub command: String,
@@ -136,6 +141,7 @@ pub struct WindowsRelaunch {
 /// An icon in a file, as Windows names one: an `.ico` file and the index of its icon, or a module
 /// and a resource id as a negative index.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct WindowsIconResource {
     pub path: PathBuf,
     pub index: i32,
@@ -143,6 +149,7 @@ pub struct WindowsIconResource {
 
 /// What a window offers on Linux alone.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LinuxWindowConfig {
     /// The window's own app id (xdg-shell's `set_app_id`; the class, `WM_CLASS`, on X11), by which
     /// the desktop matches it to the desktop file `<app_id>.desktop`, in place of the app's own.
@@ -154,6 +161,7 @@ pub struct LinuxWindowConfig {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum WindowLevel {
     #[default]
     Normal,
@@ -166,6 +174,7 @@ pub enum WindowLevel {
 /// What the window shows behind the app's painting. Anything but `Solid` lets what is
 /// behind the window show where the app paints nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum WindowBackground {
     #[default]
     Solid,
@@ -187,6 +196,7 @@ impl WindowBackground {
 /// What a double-click on a window's title bar does
 /// ([`HostWindow::title_bar_double_click_action`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum TitleBarAction {
     Maximize,
     Minimize,

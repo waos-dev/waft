@@ -89,6 +89,12 @@ impl NativeMenus for AppKit {
     fn keep_key_event(key: &KeyData) {
         key_equivalents::keep_key_event(key);
     }
+
+    fn redispatch_key(key: &KeyData) {
+        if let Some(main_thread) = MainThreadMarker::new() {
+            let _ = key_equivalents::perform_kept_key_equivalent(main_thread, key);
+        }
+    }
 }
 
 /// Where a menu's choices go: the app's item chosen, by its id, and Edit's commands.

@@ -1,7 +1,7 @@
 //! The embedder's [`View`]: a place the framework draws, as it sees it — its identity, its metrics,
-//! its host, which takes what the view asks of the system (`ViewHost`), and the scenes it presents:
-//! their slices drawn by its rasterizer (`rasterizer.rs`) into the layer the view shows into
-//! (`os`'s `ViewLayer`), with the composition layers they place beneath the drawing.
+//! its delegate, which takes what the view asks of the system (`ViewDelegate`), and the scenes it
+//! presents: their slices drawn by its rasterizer (`rasterizer.rs`) into the layer the view shows
+//! into (`os`'s `ViewLayer`), with the composition layers they place beneath the drawing.
 //!
 //! A view is controlled as Flutter's embedder controls a view, whoever holds it: the main loop adds
 //! it on a layer with its metrics ([`WinitView::add`], `AddView`), gives it new metrics
@@ -12,21 +12,21 @@
 //! takes the window's metrics as the window resizes or moves to another screen, and is removed as
 //! the window closes.
 //!
-//! A view is made by its holder's code with its host, at no size, on no layer, and is added on
+//! A view is made by its holder's code with its delegate, at no size, on no layer, and is added on
 //! one: the screen view at winit's first call, after the app has started, as Flutter's engine has
 //! it before its window; any other view as soon as it is made. A view on no layer, and one without
 //! a surface, draws nothing; the system gives the views their surfaces and takes them away
 //! (`views.rs`).
 //!
 //! A view's surface is the size its metrics give, and takes the size of each frame presented on
-//! it: a view whose constraints are loose lays itself out at its content's size, which its host
-//! hears of before the frame of that size draws (`ViewHost::view_size_changed`), as Flutter's
+//! it: a view whose constraints are loose lays itself out at its content's size, which its delegate
+//! hears of before the frame of that size draws (`ViewDelegate::view_size_changed`), as Flutter's
 //! Windows embedder resizes a view sized to its content to each frame and tells its sizing
 //! delegate. A window's view has tight constraints, so its frames are the size it was given.
 //!
 //! The registry of windows owns each window (`windows.rs`); the framework and the app may hold
 //! a view for a while after its window closes. The invariant: a view holds its window only through
-//! its layer, where that is the window, and weakly through its host's text input and the app's
+//! its layer, where that is the window, and weakly through its delegate's text input and the app's
 //! handle on the window, and lets go of the layer and the handle as it is removed (`remove`), so
 //! that closing a window and removing its view frees it.
 
@@ -35,7 +35,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Instant;
 
-use waft_embedder::{RequestId, Scene, Size, View, ViewHost, ViewId, ViewMetrics, WindowRef};
+use waft_embedder::{RequestId, Scene, Size, View, ViewDelegate, ViewId, ViewMetrics, WindowRef};
 
 use crate::gpu::LazyGpu;
 use crate::host_window::WinitWindow;
@@ -49,7 +49,7 @@ pub(crate) struct WinitView {
     /// The view's layer, the surface made from it, and the scenes drawn there.
     rasterizer: RefCell<Rasterizer>,
     /// What the view asks of the system, which its holder gave it.
-    host: Rc<dyn ViewHost>,
+    delegate: Rc<dyn ViewDelegate>,
     /// The request the view arrived for; `None` for the screen view, which the system gave.
     request_id: Option<RequestId>,
     initial_data: Option<String>,
@@ -60,12 +60,12 @@ pub(crate) struct WinitView {
     /// a producer presented, on a system that shows that present only with the view's.
     present_owed: Cell<bool>,
     /// Whether the view was removed (`remove`), which is in no window from now on, not even the
-    /// one its holder's host keeps around it.
+    /// one its holder's delegate keeps around it.
     removed: Cell<bool>,
 }
 
 impl WinitView {
-    /// A view on no layer yet, at no size, asking what it asks of the system of `host`, and
+    /// A view on no layer yet, at no size, asking what it asks of the system of `delegate`, and
     /// drawing with `gpu`'s device once it is on a layer and has a surface. A view whose window
     /// sees through gets surfaces whose alpha the compositor honours, cleared to nothing, so what
     /// the app leaves unpainted shows what is behind the window.
@@ -73,13 +73,13 @@ impl WinitView {
         id: ViewId,
         gpu: &LazyGpu,
         sees_through: bool,
-        host: Rc<dyn ViewHost>,
+        delegate: Rc<dyn ViewDelegate>,
     ) -> WinitView {
         WinitView {
             id,
             metrics: Cell::new(ViewMetrics::default()),
             rasterizer: RefCell::new(Rasterizer::new(gpu, sees_through)),
-            host,
+            delegate,
             request_id: None,
             initial_data: None,
             window_handle: RefCell::new(Weak::new()),
@@ -129,14 +129,14 @@ impl WinitView {
     }
 
     /// The view's frame came at `size`: its surface takes the size where it had another, and its
-    /// host hears of it, before the frame draws, so whatever shows the view can take the size
+    /// delegate hears of it, before the frame draws, so whatever shows the view can take the size
     /// with the picture. The size is the frame's in whole pixels, as Flutter's engine makes a
     /// frame's layer tree (`Scene::takeLayerTree`).
     fn take_frame_size(&self, size: Size) {
         let pixels = [size.width() as u32, size.height() as u32];
         if self.rasterizer.borrow_mut().resized(pixels) {
             let [width, height] = pixels.map(f64::from);
-            self.host.view_size_changed(Size::new(width, height));
+            self.delegate.view_size_changed(Size::new(width, height));
         }
     }
 
@@ -267,8 +267,8 @@ impl View for WinitView {
         });
     }
 
-    fn host(&self) -> &dyn ViewHost {
-        &*self.host
+    fn delegate(&self) -> &dyn ViewDelegate {
+        &*self.delegate
     }
 
     fn initial_data(&self) -> Option<String> {
@@ -279,7 +279,7 @@ impl View for WinitView {
         self.request_id
     }
 
-    /// The window the host made around the view, else the window its holder's host keeps around
+    /// The window the host made around the view, else the window its holder's delegate keeps around
     /// it, for a view the app added; none once the view is removed.
     fn window(&self) -> Option<WindowRef> {
         if self.removed.get() {
@@ -287,7 +287,7 @@ impl View for WinitView {
         }
         match self.window_handle.borrow().upgrade() {
             Some(handle) => Some(handle as WindowRef),
-            None => self.host.window(),
+            None => self.delegate.window(),
         }
     }
 }

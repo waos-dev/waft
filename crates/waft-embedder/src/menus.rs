@@ -137,6 +137,7 @@ pub struct ShortcutModifiers {
 
 /// An image a menu item or a tray icon shows: RGBA pixels, row by row.
 #[derive(Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct IconImage {
     pub width: u32,
     pub height: u32,

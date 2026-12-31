@@ -63,7 +63,7 @@ impl MouseCursorManager {
     /// of cursors at the location of the mouse in hit-test order.
     ///
     /// `view` is the one the device is on, from its latest event: the cursor is that view's
-    /// host's to show, and the session asks it.
+    /// delegate's to show, and the session asks it.
     pub fn handle_device_cursor_update(
         &mut self,
         platform: &dyn Platform,
@@ -128,7 +128,7 @@ pub trait MouseCursorSession {
     ///
     /// This method has full control over the cursor until the [`dispose`] call,
     /// and can make system calls to change the pointer cursor as many times as
-    /// necessary (usually through the system cursor request of the host of `view`,
+    /// necessary (usually through the system cursor request of the delegate of `view`,
     /// the one the device is on, which `platform` finds; a session that changes the
     /// cursor later keeps it).
     ///
@@ -340,7 +340,7 @@ impl MouseCursorSession for SystemMouseCursorSession {
 
     fn activate(&mut self, platform: &dyn Platform, view: ViewId) {
         if let Some(view) = platform.view(view) {
-            view.host()
+            view.delegate()
                 .activate_system_cursor(self.device, self.cursor.kind());
         }
     }
@@ -682,7 +682,8 @@ mod tests {
 
     const VIEW: ViewId = ViewId(3);
 
-    /// A platform with view [`VIEW`], whose host records the cursors it is asked for, and the view.
+    /// A platform with view [`VIEW`], whose delegate records the cursors it is asked for, and the
+    /// view.
     fn recording_platform() -> (TestPlatform, Rc<TestView>) {
         let view = Rc::new(TestView::new(800.0, 600.0).with_id(VIEW));
         let platform = TestPlatform::new().with_view(Rc::clone(&view) as ViewRef);
@@ -720,7 +721,7 @@ mod tests {
             [<dyn MouseCursor>::defer(), SystemMouseCursors::TEXT.into()],
         );
         assert_eq!(
-            view.test_host().cursors(),
+            view.test_delegate().cursors(),
             [(1, SystemMouseCursorKind::Text)],
             "the deferring region lets the text region behind it decide"
         );
@@ -740,7 +741,7 @@ mod tests {
             [<dyn MouseCursor>::defer()],
         );
         assert_eq!(
-            view.test_host().cursors(),
+            view.test_delegate().cursors(),
             [(1, SystemMouseCursorKind::Basic)]
         );
     }
@@ -763,7 +764,7 @@ mod tests {
             None,
             [SystemMouseCursors::CLICK.into()],
         );
-        assert_eq!(view.test_host().cursors().len(), 1);
+        assert_eq!(view.test_delegate().cursors().len(), 1);
 
         manager.handle_device_cursor_update(
             &platform,
@@ -772,7 +773,7 @@ mod tests {
             None,
             [SystemMouseCursors::GRAB.into()],
         );
-        assert_eq!(view.test_host().cursors().len(), 2);
+        assert_eq!(view.test_delegate().cursors().len(), 2);
     }
 
     #[test]
@@ -794,9 +795,9 @@ mod tests {
             [<dyn MouseCursor>::uncontrolled()],
         );
         assert_eq!(
-            view.test_host().cursors(),
+            view.test_delegate().cursors(),
             [(1, SystemMouseCursorKind::Click)],
-            "the no-op session makes no request; the host keeps whatever it shows"
+            "the no-op session makes no request; the delegate keeps whatever it shows"
         );
         assert!(
             *manager.debug_device_active_cursor(1).unwrap() == *<dyn MouseCursor>::uncontrolled()

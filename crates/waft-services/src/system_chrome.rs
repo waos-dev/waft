@@ -3,10 +3,11 @@
 //! `SystemChrome` waits for the host capabilities it would talk to.
 //!
 //! The overlay style and the mode are a view's, sent to the bars over the view
-//! ([`ViewHost::system_bars`](waft_embedder::ViewHost::system_bars)), since each window carries
-//! its own bars, where Flutter's are the app's. A view with no bars over it, a desktop's window,
-//! takes neither, as Flutter's calls do nothing on a desktop. The invariant a later editor will break: the pending and the
-//! latest style are kept per view, so one view's style never stands for, or hides, another's.
+//! ([`ViewDelegate::system_bars`](waft_embedder::ViewDelegate::system_bars)), since each window
+//! carries its own bars, where Flutter's are the app's. A view with no bars over it, a desktop's
+//! window, takes neither, as Flutter's calls do nothing on a desktop. The invariant a later editor
+//! will break: the pending and the latest style are kept per view, so one view's style never stands
+//! for, or hides, another's.
 
 use std::collections::BTreeMap;
 
@@ -127,7 +128,7 @@ impl SystemChrome {
                 continue;
             }
             if let Some(view) = app.platform().view(view)
-                && let Some(bars) = view.host().system_bars()
+                && let Some(bars) = view.delegate().system_bars()
             {
                 bars.set_overlay_style(&style);
             }
@@ -154,7 +155,7 @@ impl SystemChrome {
         let Some(view) = app.platform().view(view) else {
             return;
         };
-        let Some(bars) = view.host().system_bars() else {
+        let Some(bars) = view.delegate().system_bars() else {
             return;
         };
         match asked_of_the_bars(mode, overlays) {
@@ -237,10 +238,10 @@ mod tests {
         (Rc::clone(&platform), AppCell::with_platform(platform))
     }
 
-    /// The styles `view`'s host was handed, oldest first.
+    /// The styles `view`'s delegate was handed, oldest first.
     fn styles_of(platform: &TestPlatform, view: ViewId) -> Vec<SystemUiOverlayStyle> {
         let view: Rc<TestView> = platform.test_view(view);
-        view.test_host().overlay_styles()
+        view.test_delegate().overlay_styles()
     }
 
     #[test]
@@ -284,7 +285,7 @@ mod tests {
     /// How the bars over `view` were hidden or shown, oldest first.
     fn bars_of(platform: &TestPlatform, view: ViewId) -> Vec<BarsShown> {
         let view: Rc<TestView> = platform.test_view(view);
-        view.test_host().bars_shown()
+        view.test_delegate().bars_shown()
     }
 
     #[test]

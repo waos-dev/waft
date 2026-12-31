@@ -875,7 +875,7 @@ impl TextInput {
     /// one.
     fn with_text_input(self: Handle<Self>, app: &App, call: impl FnOnce(&dyn TextInputHost)) {
         if let Some(view) = self.target_view(app)
-            && let Some(text_input) = view.host().text_input()
+            && let Some(text_input) = view.delegate().text_input()
         {
             call(text_input);
         }
@@ -898,7 +898,7 @@ impl TextInput {
     /// Flutter `TextInputClient.updateEditingState` from the host: the text field of `view`
     /// connected as `client` takes `value`. A message for any other field is dropped, here and in
     /// the two calls after this one: one for a connection since replaced, as Flutter's `TextInput`
-    /// drops it, and one a view's host sends for a field in another view.
+    /// drops it, and one sent through another view than the field's.
     ///
     /// Does not echo the value back to the host (Flutter excludes
     /// `_PlatformTextInputControl`).

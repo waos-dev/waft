@@ -1316,11 +1316,11 @@ pub(crate) mod viewport_test_support {
     use crate::view::{RenderView, ViewConfiguration};
     use crate::viewport::RenderViewport;
     use crate::viewport_offset::{FixedViewportOffset, ViewportOffset};
-    use waft_test::TestViewHost;
+    use waft_test::TestViewDelegate;
 
     #[derive(Default)]
     struct TestView {
-        host: TestViewHost,
+        delegate: TestViewDelegate,
     }
 
     impl View for TestView {
@@ -1339,8 +1339,8 @@ pub(crate) mod viewport_test_support {
         ) {
         }
 
-        fn host(&self) -> &dyn waft_embedder::ViewHost {
-            &self.host
+        fn delegate(&self) -> &dyn waft_embedder::ViewDelegate {
+            &self.delegate
         }
     }
 

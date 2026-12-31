@@ -156,7 +156,7 @@ pub(crate) fn view_containing(app: &App, context: BuildContext) -> Option<ViewRe
 }
 
 /// Whether `first` and `second` are one view, or two views in one window, as a view embedded in
-/// another's window is. Each view's host says which window it is in.
+/// another's window is. Each view's delegate says which window it is in.
 pub(crate) fn in_same_window(first: &ViewRef, second: &ViewRef) -> bool {
     if first.id() == second.id() {
         return true;
@@ -235,7 +235,7 @@ impl ViewState {
         }
         self.widget(app)
             .view
-            .host()
+            .delegate()
             .request_focus_change(ViewFocusState::Focused, ViewFocusDirection::Forward);
     }
 }
@@ -1275,7 +1275,7 @@ mod tests {
     use waft_foundation::{App, AppCell, Handle};
     use waft_rendering::{BoxConstraints, RenderView};
     use waft_scheduler::{FrameCallback, SchedulerBinding, Ticker};
-    use waft_test::{TestPlatform, TestView, TestViewHost, TestWindow};
+    use waft_test::{TestPlatform, TestView, TestViewDelegate, TestWindow};
 
     use crate::binding::WidgetsBinding;
     use crate::framework::{
@@ -1501,10 +1501,10 @@ mod tests {
             TestView::new(800.0, 600.0).with_id(FIRST),
             WindowConfig::default(),
         );
-        let host = TestViewHost::in_window(Rc::clone(&window) as _);
+        let delegate = TestViewDelegate::in_window(Rc::clone(&window) as _);
         let embedded = TestView::new(200.0, 100.0)
             .with_id(SECOND)
-            .with_host(Rc::new(host));
+            .with_delegate(Rc::new(delegate));
         let views = [Rc::clone(window.test_view()), Rc::new(embedded)];
         let platform = views.iter().fold(TestPlatform::new(), |platform, view| {
             platform.with_view(Rc::clone(view) as _)

@@ -7,7 +7,7 @@
 //! The platform is the app's, not an activity's: its views are the registry's (`views.rs`), each
 //! an activity's window, and what it hands out goes through the application wherever any context
 //! answers. What one view asks of the system, the bars' style, its task's card and its focus, is
-//! that view's host's (`view.rs`, `task_window.rs`); a file dialog starts from its parent's
+//! that view's delegate's (`view.rs`, `task_window.rs`); a file dialog starts from its parent's
 //! activity. Where Waft's interface names no view, opening a link starts from the application, in
 //! a task of its own, and what only an activity can show, the notification permission's question
 //! and a file dialog with no parent, goes to the activity in front (`Views::activity_in_front`).

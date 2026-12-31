@@ -50,8 +50,8 @@ Every embedder takes the same shape, whatever its system; the winit embedder (`c
 - Make every view's surface from one source per system: where the compositor shows a view's drawing as a composition layer's content, as Core Animation does and Android's surface controls do, from a layer of the view's own, which the view's window places to fill it and places again in the transaction that changes the bounds or scale of the window's view; elsewhere from the window (native-surfaces decision 34, `waos/docs/proposals/2026-10-30-native-surfaces.md`).
 
 **What a view asks of the system**
-- `View::host`, `ViewHost`
-- Give every view a host that takes what it asks of the system, its input methods, its cursor and its focus requests: a window's view its window's (native-surfaces decision 35, `waos/docs/proposals/2026-10-30-native-surfaces.md`).
+- `View::delegate`, `ViewDelegate`
+- Give every view a delegate that takes what it asks of the system, its input methods, its cursor and its focus requests: a window's view its window's (native-surfaces decision 35, `waos/docs/proposals/2026-10-30-native-surfaces.md`).
 
 **Views the app asks for**
 - `Platform::request_view`, `View::request_id`, `View::window`, `HostWindow`, `EmbedderClient::view_close_requested`, `view_request_failed`
@@ -62,8 +62,8 @@ Every embedder takes the same shape, whatever its system; the winit embedder (`c
 - Answer limits for each window its user resizes, and none where the system sizes the app's windows itself, as on a phone; hold the window's content, without the system's title bar and border, between them as the user resizes it, in logical points, and drop a limit set to none.
 
 **Views the app adds on layers**
-- `Platform::view_embedder`, `ViewEmbedder::add_view`, `send_pointer_reports`, `send_view_focus_event`, `send_key_data`, `KeyReply`, `EmbeddedView::view`, `set_metrics`, `set_in_sight`, `window_changed`, `request_close`, `send_text_input_editing_value`, `send_text_input_action`, `send_text_input_closed`, `send_clipboard_event`, `send_edit_command`, `ViewHost::window`
-- Where the compositor shows a view's drawing as a composition layer's content, give the app a view embedder, and elsewhere none. Add a view on a layer of the app's own on a turn of the loop, as a window's view is added, carrying the request's id and asking the app's host what it asks of the system, and refuse at once a layer the view cannot draw into. Give the view the metrics, the sight and the end the app says, refusing them for any other view and reporting the first refusal, hand the client the pointer reports, focus changes and keys the app sends, and the text input and edit commands it sends through a view's handle, as the host's own, answering the app once whether the framework handled each key, and not handled for a key the framework never saw, and report the changes and close requests of the window the app's host keeps around the view as a window's own; count the app active while a view in such a window has the focus, and visible while one is in sight, as the app says (native-surfaces decisions 33 and 36, `waos/docs/proposals/2026-10-30-native-surfaces.md`).
+- `Platform::view_embedder`, `ViewEmbedder::add_view`, `EmbeddedViewHandle::view`, `set_metrics`, `set_in_sight`, `window_changed`, `request_close`, `send_pointer_reports`, `send_focus_event`, `send_key_data`, `KeyReply`, `send_text_input_editing_value`, `send_text_input_action`, `send_text_input_closed`, `send_clipboard_event`, `send_edit_command`, `EmbeddedViewBackend`, `ViewDelegate::window`
+- Where the compositor shows a view's drawing as a composition layer's content, give the app a view embedder, and elsewhere none. Add a view on a layer of the app's own on a turn of the loop, as a window's view is added, carrying the request's id and asking the app's delegate what it asks of the system, and refuse at once a layer the view cannot draw into. Implement `EmbeddedViewBackend` for the handle the app holds the view by: give the view the metrics, the sight and the end the app says, and hand the client the pointer reports, focus changes, keys, text input and edit commands the app sends the view, as the host's own, in the order sent. Hand on every key whichever view has the focus, since a release the framework never hears leaves the key pressed; answer the app once whether the framework handled each, and not handled for a key the framework never saw. Report the changes and close requests of the window the app's delegate keeps around the view as a window's own; count the app active while a view in such a window has the focus, and visible while one is in sight, as the app says (native-surfaces decisions 33 and 36, `waos/docs/proposals/2026-10-30-native-surfaces.md`).
 
 **Minimized, occluded, maximized, full screen and moved**
 - `HostWindow::is_minimized`, `is_occluded`, `is_maximized`, `is_fullscreen`, `set_fullscreen`, `frame`, `EmbedderClient::window_changed`
@@ -86,7 +86,7 @@ Every embedder takes the same shape, whatever its system; the winit embedder (`c
 - A window nobody can see draws nothing, and draws again as soon as any part shows.
 
 **Focus**
-- `ViewHost::request_focus_change`, `EmbedderClient::view_focus_changed`
+- `ViewDelegate::request_focus_change`, `EmbedderClient::view_focus_changed`
 - Serve a focus request on a later turn of the loop, and report each native focus change with the system's direction, or `Undefined`.
 
 ## Frames
@@ -142,14 +142,14 @@ Every embedder takes the same shape, whatever its system; the winit embedder (`c
 - A composing input method gets each key first, then the framework, and a key the framework declines goes on to text input and the system.
 
 **Text input**
-- `ViewHost::text_input`, `TextInputHost`, `TextInputClientId`, `EmbedderClient::text_input_*`
+- `ViewDelegate::text_input`, `TextInputHost`, `TextInputClientId`, `EmbedderClient::text_input_*`
 - Input methods can read and change the text around the caret, so composing, dead keys and accents work.
 - Report each edit, action and closing with the view and the client it is for, the one `set_client` gave, as Flutter's engine sends its `clientId`, so the framework drops what was meant for a client it has since replaced. Keep the client with the editing session it is for, and end the last session, its composition with it, before a new client's starts, so that no field's text is reported as another's.
 - Hear the framework's calls as Flutter's engine does: a new client, show, the client's configuration changed, the client cleared, hide; a host whose input method keeps its state by the field it edits, as UIKit does, gives each new client a field of its own.
 
 **Cursor**
-- `ViewHost::activate_system_cursor`
-- Show the last cursor a view's host is asked for while the pointer is over that view, and set it again each time the system resets it.
+- `ViewDelegate::activate_system_cursor`
+- Show the last cursor a view's delegate is asked for while the pointer is over that view, and set it again each time the system resets it.
 
 **Drag and drop**
 - `EmbedderClient::drag_report`
@@ -228,7 +228,7 @@ Windows' and Linux's HTTP clients, Android's, and an image cache on disk are not
 - Call `system_fonts_changed` after registering faces that arrive late, and answer every decode, off the main thread, with its frames or an error; import a frame the app holds as an image with no copy, its hardware buffer imported as a texture on the device your images are drawn with, and `None` where that device cannot take the frame's memory; draw a picture the app asks for into an image on that device at once, with a `SnapshotDelegate` on your image store.
 
 **System chrome and haptics**
-- `Platform::system_chrome`, `haptics`, `ViewHost::system_bars`
+- `Platform::system_chrome`, `haptics`, `ViewDelegate::system_bars`
 - Answer `system_bars` for a view the system draws its bars over, and `None` for one it draws none over, as a desktop's window. Style, hide and show the bars on the thread that owns the window, which on Android is the Java main thread, and keep what the app said last for each view, to tell a window the system makes for it again.
 
 **Restoration**
@@ -267,7 +267,7 @@ Windows' and Linux's HTTP clients, Android's, and an image cache on disk are not
 
 ## The `serde` feature
 
-Off by default. With it, the values a host gives a view and takes from it derive serde's `Serialize` and `Deserialize`: `PointerReport` and what it holds, `KeyData` and its kinds, `ViewFocusEvent` and its state and direction, `ViewMetrics` and what it holds, `ViewId`, `ScreenId` and `SystemMouseCursorKind`. It is for an app that sends a view's input, and what the view asks of its host, between processes, as WaOS does for a view it shows in a program's window: the app sends Waft's own types rather than copies of them.
+Off by default. With it, the values a host gives a view and takes from it derive serde's `Serialize` and `Deserialize`: `PointerReport` and what it holds, `KeyData` and its kinds, `ViewFocusEvent` and its state and direction, `ViewMetrics` and what it holds, `ViewId`, `ScreenId` and `SystemMouseCursorKind`. It is for an app that sends a view's input, and what the view asks of its delegate, between processes, as WaOS does for a view it shows in a program's window: the app sends Waft's own types rather than copies of them.
 
 ## References
 

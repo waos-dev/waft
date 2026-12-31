@@ -37,13 +37,13 @@ use crate::windows_os::Windows;
 use waft_embedder::image_codecs::ImageCodecs;
 use waft_embedder::{
     AppExit, Brightness, Cameras, CaptionSettings, Clipboard, ClipboardEvent, CompositionLayer,
-    Compositor, Dispatcher, DockMenu, EditCommand, EmbeddedView, FileDialogs, Files, FontSource,
-    GpuId, HardwareBuffer, HostEmbeddedView, HttpClient, ImageCodecFuture, KeyData, KeyReply,
-    Locale, MediaAssets, MenuBar, Notifications, Opener, Platform, Players, PointerReport,
-    PopupMenus, RequestId, Screens, SignedDuration, SystemFontSource, SystemGpu, TargetPlatform,
-    TextEditingValue, TextInputAction, TextInputClientId, TrayIcons, VideoFrame, VideoFrameReaders,
-    ViewEmbedder, ViewError, ViewFocusEvent, ViewHost, ViewId, ViewMetrics, ViewRef, VsyncWaiter,
-    WindowConfig,
+    Compositor, Dispatcher, DockMenu, EditCommand, EmbeddedViewBackend, EmbeddedViewHandle,
+    FileDialogs, Files, FontSource, GpuId, HardwareBuffer, HttpClient, ImageCodecFuture, KeyData,
+    KeyReply, Locale, MediaAssets, MenuBar, Notifications, Opener, Platform, Players,
+    PointerReport, PopupMenus, RequestId, Screens, SignedDuration, SystemFontSource, SystemGpu,
+    TargetPlatform, TextEditingValue, TextInputAction, TextInputClientId, TrayIcons, VideoFrame,
+    VideoFrameReaders, ViewDelegate, ViewEmbedder, ViewError, ViewFocusDirection, ViewFocusEvent,
+    ViewFocusState, ViewId, ViewMetrics, ViewRef, VsyncWaiter, WindowConfig,
 };
 
 /// A GPU the platform handed out, kept for the next ask.
@@ -536,7 +536,7 @@ impl WinitEmbeddedView {
     }
 }
 
-impl HostEmbeddedView for WinitEmbeddedView {
+impl EmbeddedViewBackend for WinitEmbeddedView {
     fn set_metrics(&self, metrics: ViewMetrics) {
         self.send(EmbedderRequest::SetViewMetrics(self.view, metrics));
     }
@@ -551,6 +551,26 @@ impl HostEmbeddedView for WinitEmbeddedView {
 
     fn request_close(&self) {
         self.send(EmbedderRequest::RequestClose(self.view));
+    }
+
+    /// As the host's own reports are sent.
+    fn send_pointer_reports(&self, reports: Vec<PointerReport>) {
+        self.send(EmbedderRequest::SendPointerReports(reports));
+    }
+
+    /// As a window's own focus changes are reported.
+    fn send_focus_event(&self, state: ViewFocusState, direction: ViewFocusDirection) {
+        self.send(EmbedderRequest::SendViewFocusEvent(ViewFocusEvent {
+            view_id: self.view,
+            state,
+            direction,
+        }));
+    }
+
+    /// As the host's own keys are reported; `reply` hears the framework's answer on that turn, or
+    /// not handled if the loop ends first.
+    fn send_key_data(&self, data: KeyData, reply: KeyReply) {
+        self.send(EmbedderRequest::SendKeyData(data, reply));
     }
 
     /// As a window's input method's edits are reported.
@@ -595,14 +615,14 @@ impl ViewEmbedder for WinitPlatform {
         &self,
         layer: &Arc<dyn CompositionLayer>,
         metrics: ViewMetrics,
-        host: Rc<dyn ViewHost>,
+        delegate: Rc<dyn ViewDelegate>,
         initial_data: Option<String>,
-    ) -> Result<EmbeddedView, ViewError> {
+    ) -> Result<EmbeddedViewHandle, ViewError> {
         let (view_layer, opaque) = System::view_layer_on(layer).ok_or(ViewError::Unsupported)?;
         let request_id = self.take_request_id();
         let id = self.state.views().take_id();
         let view = Rc::new(
-            WinitView::new(id, self.state.gpu(), !opaque, host)
+            WinitView::new(id, self.state.gpu(), !opaque, delegate)
                 .with_request(request_id, initial_data),
         );
         self.send_to_embedder(EmbedderRequest::AddView(
@@ -614,22 +634,10 @@ impl ViewEmbedder for WinitPlatform {
             view: id,
             requests: Rc::clone(self.state.requests()),
         };
-        Ok(EmbeddedView::new(request_id, view, Box::new(embedded)))
-    }
-
-    /// On a turn of the main loop, as the host's own reports are sent.
-    fn send_pointer_reports(&self, reports: Vec<PointerReport>) {
-        self.send_to_embedder(EmbedderRequest::SendPointerReports(reports));
-    }
-
-    /// On a turn of the main loop, as a window's own focus changes are reported.
-    fn send_view_focus_event(&self, event: ViewFocusEvent) {
-        self.send_to_embedder(EmbedderRequest::SendViewFocusEvent(event));
-    }
-
-    /// On a turn of the main loop, as the host's own keys are reported; `reply` hears the
-    /// framework's answer there, or not handled if the loop ends first.
-    fn send_key_data(&self, data: KeyData, reply: KeyReply) {
-        self.send_to_embedder(EmbedderRequest::SendKeyData(data, reply));
+        Ok(EmbeddedViewHandle::new(
+            request_id,
+            view,
+            Box::new(embedded),
+        ))
     }
 }

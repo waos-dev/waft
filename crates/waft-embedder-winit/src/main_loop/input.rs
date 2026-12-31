@@ -262,7 +262,7 @@ impl<C: EmbedderClient> MainLoop<C> {
             return;
         };
         let view = open.view.id();
-        match open.host.type_key(event, self.keyboard.modifiers()) {
+        match open.delegate.type_key(event, self.keyboard.modifiers()) {
             Typed::Nothing => {}
             Typed::Edited(client, value) => {
                 self.client.text_input_editing_value(view, client, value)
@@ -284,7 +284,7 @@ impl<C: EmbedderClient> MainLoop<C> {
         let Some(open) = self.windows().by_window(id) else {
             return;
         };
-        if let Some((client, value)) = open.host.take_ime(&ime) {
+        if let Some((client, value)) = open.delegate.take_ime(&ime) {
             self.client
                 .text_input_editing_value(open.view.id(), client, value);
         }

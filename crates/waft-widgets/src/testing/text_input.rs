@@ -120,11 +120,11 @@ impl TestTextInput<'_> {
     }
 
     /// Dart's `testTextInput.editingState`: the last editing value the framework sent the
-    /// host, or `None` before it sent one.
+    /// delegate, or `None` before it sent one.
     pub fn editing_state(&self) -> Option<TextEditingValue> {
         self.tester
             .view()
-            .test_host()
+            .test_delegate()
             .text_input_calls()
             .into_iter()
             .rev()

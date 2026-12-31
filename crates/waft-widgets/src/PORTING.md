@@ -177,7 +177,7 @@ Ported against: ed2132410ee94b5a590cb7f67cee7a6ea9101a60
 ## view.rs → view.dart
 
 - Change: a `View` whose platform view loses the focus leaves the primary focus alone where it is already in a view of another window, where Flutter's parks it on the root scope whichever view it is in.
-  Reason: platform — an app's windows may be shown by several processes (`ViewHost::window`), whose focus changes come in no order between them.
+  Reason: platform — an app's windows may be shown by several processes (`ViewDelegate::window`), whose focus changes come in no order between them.
   Affect: switching between two such windows keeps the focus in the one switched to, when the other's loss arrives last.
 
 - Change: the host's edit commands and clipboard events, which name a view, reach the primary focus only where it is in that view's window, where Flutter's name no view.
@@ -188,7 +188,7 @@ Ported against: ed2132410ee94b5a590cb7f67cee7a6ea9101a60
 
 - Change: `MultiViewApp` is a framework widget and the one way an app says what each of its views shows, as SwiftUI's scenes say it, where Flutter shows it as a sample in its web embedding guide; its builder answers, for each view the platform hosts for the app, what goes in it or `None`, and it answers close requests on the views it shows content in (`on_close_requested`). The module doc states the design of an app's views.
   Reason: platform — there is no implicit view, and a view the app asked for in a window (`Platform::request_view`) or on a composition layer of its own (`ViewEmbedder::add_view`, Flutter's embedder's `FlutterEngineAddView`, which Flutter's framework has no object for), the first one and one the system made or restored all arrive the same way, each saying by its initial data what it is for.
-  Affect: an app asks for another view and holds nothing: the view arrives in the builder; a view the builder answers `None` for shows nothing; by default a request to close the app's last view asks to quit and any other's window closes. An app that hosts a view on its own layer gives it its metrics and sight through the view's handle, `EmbeddedView`, which removes the view as it is dropped, and its input through the `ViewEmbedder` by the view's id, learned as the view arrives.
+  Affect: an app asks for another view and holds nothing: the view arrives in the builder; a view the builder answers `None` for shows nothing; by default a request to close the app's last view asks to quit and any other's window closes. An app that hosts a view on its own layer gives it its metrics, its sight and its input through the view's handle, `EmbeddedViewHandle`, which removes the view as it is dropped.
 
 - Change: Waft does not port Flutter's windowing API, `widgets/_window.dart`'s `WindowController`, `WindowingOwner`, `RegularWindow` and their archetypes.
   Reason: platform — it is experimental and desktop-only, the app making each window through a controller it holds, with nothing for the views a system makes or restores, as Android brings a task back from Recents and iOS a scene; Waft's one model is a view, asked for or not, arriving with what it is for.
@@ -403,7 +403,7 @@ Ported against: ed2132410ee94b5a590cb7f67cee7a6ea9101a60
   Reason: language — an `Rc` or an arena handle cannot be a `const`, and Dart's `defaultActions` is one mutable map of shared action objects.
   Affect: modifying the returned map changes only the app it is passed to, where Dart's global map is shared by every `WidgetsApp`.
 
-- Change: the default navigation-notification handler tells the host of the view the app is built in through `ViewHost::set_framework_handles_back` on every target, where Dart's `SystemNavigator.setFrameworkHandlesBack` tells the platform as a whole on Android alone.
+- Change: the default navigation-notification handler tells the delegate of the view the app is built in through `ViewDelegate::set_framework_handles_back` on every target, where Dart's `SystemNavigator.setFrameworkHandlesBack` tells the platform as a whole on Android alone.
   Reason: platform — whether Back is heard in advance is the host's to know, a host whose app answers behind an interface hears it on any system, as a program of WaOS's does, and each Android task of one app has its own Back.
   Affect: a host that implements it hears whether a navigator can pop in each view on every system; the default drops it, as a host that asks `EmbedderClient::pop_route` on the spot does.
 

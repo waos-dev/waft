@@ -1,7 +1,7 @@
 //! Flutter counterpart: `services/text_input.dart` (value types and
 //! [`TextInputConfiguration`]).
 //!
-//! Lives here because [`crate::View`], [`crate::ViewHost`]'s text input and
+//! Lives here because [`crate::View`], [`crate::ViewDelegate`]'s text input and
 //! [`crate::EmbedderClient`] name these types. The connection and client stay in `waft-services`.
 
 use std::fmt;

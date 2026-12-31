@@ -1,7 +1,8 @@
-//! What the framework and the app ask of the embedder through the platform, a window, a view's host
-//! or the window maker, on its way to the main loop: each request is an [`AppRequest`], sent as it is made, from
-//! inside the framework's call, and served on a turn of the loop of its own, in the order made, as
-//! Flutter posts a task to the platform thread and Chromium a `PostTask`.
+//! What the framework and the app ask of the embedder through the platform, a window, a view's
+//! delegate or the window maker, on its way to the main loop: each request is an [`AppRequest`],
+//! sent as it is made, from inside the framework's call, and served on a turn of the loop of its
+//! own, in the order made, as Flutter posts a task to the platform thread and Chromium a
+//! `PostTask`.
 //!
 //! The loop's proxy carries only what may cross threads, since the dispatcher's wakes and the
 //! display links' vsyncs send through it from other threads, while a request may carry the
@@ -33,8 +34,9 @@ pub(crate) enum AppRequest {
     /// What the framework asks of the windows: opening, closing and focusing them, and a size it
     /// gave one that the system applied at once.
     Window(WindowRequest),
-    /// What the app asks of the views it embeds, through the platform's `ViewEmbedder`. Boxed, as
-    /// a window's opening is: both are far larger than the other requests.
+    /// What the app asks of the views it embeds, through the platform's `ViewEmbedder` and the
+    /// views' handles. Boxed, as a window's opening is: both are far larger than the other
+    /// requests.
     Embedder(Box<EmbedderRequest>),
     /// The app's exit: its own, or its answer to the system's request.
     Exit(ExitRequest),
@@ -66,9 +68,9 @@ pub(crate) enum ExitRequest {
     Answer(AppExitResponse),
 }
 
-/// What the app asks of the views it embeds, through the platform's `ViewEmbedder` and each view's
-/// handle (`EmbeddedView`): what a window does for its own view, and what the system tells the
-/// framework of one.
+/// What the app asks of the views it embeds: adding one, through the platform's `ViewEmbedder`, and
+/// all the rest through the view's handle (`EmbeddedViewHandle`): what a window does for its own
+/// view, and what the system tells the framework of one.
 pub(crate) enum EmbedderRequest {
     /// Add this view the app asked for on its layer, at these metrics: Flutter's `AddView`.
     AddView(Rc<WinitView>, ViewLayer, ViewMetrics),
@@ -78,16 +80,18 @@ pub(crate) enum EmbedderRequest {
     SetViewInSight(ViewId, bool),
     /// Remove a view the app added: Flutter's `RemoveView`.
     RemoveView(ViewId),
-    /// The window of a view the app added, which the view's host keeps, changed.
+    /// The window of a view the app added, which the view's delegate keeps, changed.
     WindowChanged(ViewId),
-    /// The user asked to close the window of a view the app added, which the view's host keeps.
+    /// The user asked to close the window of a view the app added, which the view's delegate keeps.
     RequestClose(ViewId),
-    /// Hand the framework what the app says pointing devices did: Flutter's `SendPointerEvent`.
+    /// Hand the framework what the app says pointing devices did over a view it added, whose id
+    /// each report carries: Flutter's `SendPointerEvent`.
     SendPointerReports(Vec<PointerReport>),
-    /// Hand the framework a view's focus change the app reports: Flutter's `SendViewFocusEvent`.
+    /// Hand the framework the focus change of a view the app added: Flutter's
+    /// `SendViewFocusEvent`.
     SendViewFocusEvent(ViewFocusEvent),
-    /// Hand the framework a key event the app reports, and the app whether the framework handled
-    /// it: Flutter's `SendKeyEvent`.
+    /// Hand the framework a key event the app took for a view it added, and the app whether the
+    /// framework handled it: Flutter's `SendKeyEvent`.
     SendKeyData(KeyData, KeyReply),
     /// Hand a text field of a view the app added the value the app's input method edited for its
     /// client.

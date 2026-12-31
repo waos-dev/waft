@@ -49,14 +49,14 @@ No Flutter crate in this shape. Closest analogue: `flutter_test`'s `TestPlatform
   Reason: platform — there is no real dispatcher under a test to wrap; the `Platform` the test hands to `AppCell` is the whole host.
   Affect: a test asserts on the frame requests, `framework_handles_back` and `wakes` instead of pumping a real engine or mocking the platform channel, background work runs at once so a checkpoint sees its result, a capability the test did not plug in answers `None`, and a `TestPlatform` serves flutter_test's fonts, FlutterTest for every family, unless the test gives it a font source.
 
-- Change: a `TestPlatform` with a compositor has a view embedder, which adds a view on any layer the app asks it to, at once, as a `TestView` at the request's metrics asking what it asks of the system of the app's host, lists it until the app removes it, and numbers every request, a window's or one on a layer, from one count.
+- Change: a `TestPlatform` with a compositor has a view embedder, which adds a view on any layer the app asks it to, at once, as a `TestView` at the request's metrics asking what it asks of the system of the app's delegate, lists it until the app removes it, and numbers every request, a window's or one on a layer, from one count.
   Reason: platform — it stands in for a host that draws a view into a layer the app made, as `TestWindows` stands in for one that makes windows.
   Affect: a test drives a view the app adds on a layer without a host, and tells the framework of its coming and going itself; the metrics, sight and input the app sends it go nowhere.
 
-## view_host.rs → flutter_test `TestTextInput`
+## view_delegate.rs → flutter_test `TestTextInput`
 
-- Change: every `TestView` has a `TestViewHost`, which records the cursors shown over the view, the focus requested for it and what its text input was asked, unless the app added the view on a layer and gave it a host of its own, where `flutter_test` logs the text input channel in `TestTextInput` and leaves the mouse cursor channel to each test's own mock.
-  Reason: platform — what a view asks of the system goes to that view's host, and every view has one.
+- Change: every `TestView` has a `TestViewDelegate`, which records the cursors shown over the view, the focus requested for it and what its text input was asked, unless the app added the view on a layer and gave it a delegate of its own, where `flutter_test` logs the text input channel in `TestTextInput` and leaves the mouse cursor channel to each test's own mock.
+  Reason: platform — what a view asks of the system goes to that view's delegate, and every view has one.
   Affect: a test reads what a view asked of the system from the view, and a text field under test talks to a text input that answers nothing and edits nothing itself.
 
 ## view.rs → flutter_test `TestFlutterView`
@@ -65,9 +65,9 @@ No Flutter crate in this shape. Closest analogue: `flutter_test`'s `TestPlatform
   Reason: platform — waft-test names no framework, and a view's changes reach the app through its host's client; the test view has no real view behind it.
   Affect: a view no listener hears changes its metrics silently; a case that makes its own app over a `TestView` reports the change to the framework itself.
 
-- Change: `TestView` keeps the size of the frame presented last (`last_frame_size`), and its host hears a frame of a size other than the view had (`ViewHost::view_size_changed`), where `TestFlutterView.render` hands the scene and its size to the real view.
-  Reason: platform — the test view has no real view behind it, and is the host of the views a test makes.
-  Affect: a test reads the size a view's frame came at off the view, as Flutter's `view_constraints_test.dart` records it with a spy, and an app's own host for a view it added hears sizes as a real host's would.
+- Change: `TestView` keeps the size of the frame presented last (`last_frame_size`), and its delegate hears a frame of a size other than the view had (`ViewDelegate::view_size_changed`), where `TestFlutterView.render` hands the scene and its size to the real view.
+  Reason: platform — the test view has no real view behind it, and is what shows the views a test makes.
+  Affect: a test reads the size a view's frame came at off the view, as Flutter's `view_constraints_test.dart` records it with a spy, and an app's own delegate for a view it added hears sizes as on a real host.
 
 - Change: `displayFeatures` and `display` (`TestDisplay`) have no setters, and neither does `displayCornerRadii`, which `TestFlutterView` has none of either.
   Reason: platform — `ViewMetrics` carries no display features, screen size or corner radii.

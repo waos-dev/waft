@@ -32,7 +32,7 @@ waft-test = "0.9"
 ```
 
 `waft-test` provides:
-- `TestPlatform`, `TestDispatcher`, `TestView`, and `TestViewHost` (modeled after `flutter_test`'s `TestPlatformDispatcher` and `TestFlutterView`)
+- `TestPlatform`, `TestDispatcher`, `TestView`, and `TestViewDelegate` (modeled after `flutter_test`'s `TestPlatformDispatcher` and `TestFlutterView`)
 - Mock host services: `MockClipboard`, `MockMenuBar`, `MockPopupMenus`, `MockDockMenu`, `MockTrayIcons`, `MockFileDialogs` (`MemoryFile`, `MemoryFolder`), `MockHttpClient`, `MockNotifications`, `MockOpener`, `MockCompositor`, `MockPlayers`, `MockCameras`, and `MockImageCodecs`
 - `object_snapshot` and `assert_no_new_objects` (in debug builds) to verify that widget lifecycles leave no leaked objects in the `App` arena.
 

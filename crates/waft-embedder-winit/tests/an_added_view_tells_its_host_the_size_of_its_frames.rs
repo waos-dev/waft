@@ -1,6 +1,6 @@
-//! An app adds a view whose constraints are loose, as a view sized to its content has: the host the
-//! app gave the view hears the size of a frame of a new size as that frame is presented, and only
-//! once, so the app can size what shows the view to it.
+//! An app adds a view whose constraints are loose, as a view sized to its content has: the delegate
+//! the app gave the view hears the size of a frame of a new size as that frame is presented, and
+//! only once, so the app can size what shows the view to it.
 //!
 //! Its own binary, without the test harness: AppKit's event loop runs on the main thread only. It
 //! needs a login session's window server.
@@ -39,10 +39,10 @@ mod client {
     use std::time::Duration;
 
     use waft_embedder::{
-        Canvas, CompositionLayer, EmbeddedView, EmbedderClient, Frame, KeyData, Offset, Paint,
-        PlatformRef, PointerReport, Rect, RequestId, Scene, SceneBuilder, Size,
-        SystemMouseCursorKind, TextInputHost, ViewConstraints, ViewFocusDirection, ViewFocusState,
-        ViewHost, ViewId, ViewMetrics,
+        Canvas, CompositionLayer, EmbeddedViewHandle, EmbedderClient, Frame, KeyData, Offset,
+        Paint, PlatformRef, PointerReport, Rect, RequestId, Scene, SceneBuilder, Size,
+        SystemMouseCursorKind, TextInputHost, ViewConstraints, ViewDelegate, ViewFocusDirection,
+        ViewFocusState, ViewId, ViewMetrics,
     };
 
     use crate::TEST;
@@ -54,13 +54,13 @@ mod client {
     /// The size the view's content lays it out at, which its frames come at.
     const CONTENT: Size = Size::new(120.0, 80.0);
 
-    /// The sizes the added view's host heard.
+    /// The sizes the added view's delegate heard.
     #[derive(Default)]
-    struct SizeRecordingHost {
+    struct SizeRecordingDelegate {
         sizes: RefCell<Vec<Size>>,
     }
 
-    impl ViewHost for SizeRecordingHost {
+    impl ViewDelegate for SizeRecordingDelegate {
         fn text_input(&self) -> Option<&dyn TextInputHost> {
             None
         }
@@ -84,8 +84,8 @@ mod client {
         /// The added view's layer, which the app holds as long as the view draws into it.
         _layer: Arc<dyn CompositionLayer>,
         /// The added view's handle, which the app holds as long as the view is to live.
-        _embedded: EmbeddedView,
-        host: Rc<SizeRecordingHost>,
+        _embedded: EmbeddedViewHandle,
+        delegate: Rc<SizeRecordingDelegate>,
         request: RequestId,
         added: Option<ViewId>,
         presented: u32,
@@ -97,14 +97,14 @@ mod client {
                 .compositor()
                 .expect("the macOS host has a compositor")
                 .make_layer(false);
-            let host = Rc::new(SizeRecordingHost::default());
+            let delegate = Rc::new(SizeRecordingDelegate::default());
             let embedded = platform
                 .view_embedder()
                 .expect("the macOS host embeds views")
                 .add_view(
                     &layer,
                     loose_metrics(&platform),
-                    Rc::clone(&host) as Rc<dyn ViewHost>,
+                    Rc::clone(&delegate) as Rc<dyn ViewDelegate>,
                     None,
                 )
                 .expect("the macOS host adds a view on a layer of its compositor's");
@@ -113,14 +113,14 @@ mod client {
                 platform,
                 _layer: layer,
                 _embedded: embedded,
-                host,
+                delegate,
                 request,
                 added: None,
                 presented: 0,
             }
         }
 
-        /// Presents a frame of the content's size: the host hears that size with the first, and
+        /// Presents a frame of the content's size: the delegate hears that size with the first, and
         /// nothing with the second, whose size is the view's already.
         fn present_a_frame(&mut self, view: ViewId) {
             self.platform
@@ -128,13 +128,13 @@ mod client {
                 .expect("the added view")
                 .present(a_square(), CONTENT);
             self.presented += 1;
-            if *self.host.sizes.borrow() != [CONTENT] {
+            if *self.delegate.sizes.borrow() != [CONTENT] {
                 support::fail(
                     TEST,
                     &format!(
-                        "after frame {} of {CONTENT:?} the host heard {:?}",
+                        "after frame {} of {CONTENT:?} the delegate heard {:?}",
                         self.presented,
-                        self.host.sizes.borrow()
+                        self.delegate.sizes.borrow()
                     ),
                 );
             }

@@ -32,10 +32,10 @@ use super::frames::monitor_of_screen;
 
 impl<C: EmbedderClient> MainLoop<C> {
     /// Serves what the app asks of the views it embeds: what a window's code does for its own
-    /// view, for one the app holds, the registry refusing a view the app does not; what the
-    /// window the view's host keeps does, as a window's own changes and close requests are
-    /// reported; and the input the app reports, as the host's own. A view's handle sends each of
-    /// its requests before the one that removes the view, so each reaches a view still added.
+    /// view, for one the app holds; what the window the view's delegate keeps does, as a window's
+    /// own changes and close requests are reported; and the input the app sends the view, as the
+    /// host's own. A view's handle sends each of its requests before the one that removes the view,
+    /// so each reaches a view still added.
     pub(super) fn on_embedder_request(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
@@ -59,6 +59,8 @@ impl<C: EmbedderClient> MainLoop<C> {
             EmbedderRequest::RequestClose(view) => self.client.view_close_requested(view),
             EmbedderRequest::SendPointerReports(reports) => self.send_pointer_reports(reports),
             EmbedderRequest::SendViewFocusEvent(event) => self.on_embedded_view_focus(event),
+            // Keys go to the framework's one keyboard and primary focus; withholding a release
+            // from a view that lost focus since the press would leave the key stuck.
             EmbedderRequest::SendKeyData(data, reply) => reply.answer(self.client.key_data(data)),
             EmbedderRequest::SendTextInputEditingValue(view, client, value) => {
                 self.client.text_input_editing_value(view, client, value)
@@ -105,9 +107,9 @@ impl<C: EmbedderClient> MainLoop<C> {
         self.report_lifecycle_change(changed);
     }
 
-    /// Whether the view `id` is in a window the app keeps itself (`ViewHost::window`). Not a view
-    /// in one of this process's windows, whose focus and sight the system reports, nor one in no
-    /// window, which is somewhere in another's.
+    /// Whether the view `id` is in a window the app keeps itself (`ViewDelegate::window`). Not a
+    /// view in one of this process's windows, whose focus and sight the system reports, nor one in
+    /// no window, which is somewhere in another's.
     fn is_in_window_the_app_keeps(&self, id: ViewId) -> bool {
         let window = self.views().get(id).and_then(|view| view.window());
         window.is_some_and(|window| !self.windows().has(&window))

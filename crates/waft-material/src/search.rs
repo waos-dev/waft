@@ -1794,7 +1794,7 @@ mod tests {
         tester.show_keyboard(find::by_type::<EditableText>());
         tester
             .view()
-            .test_host()
+            .test_delegate()
             .text_input_calls()
             .into_iter()
             .rev()

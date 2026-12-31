@@ -9,9 +9,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use waft_embedder::{
-    Color, CompositionLayer, Contact, EmbeddedView, Matrix4, Mutator, Placement, PointerReport,
-    Rect, ReportedChange, SystemMouseCursorKind, TextDirection, TextInputHost, ViewConstraints,
-    ViewFocusDirection, ViewFocusState, ViewHost, ViewMetrics, ViewRef, WindowConfig, WindowRef,
+    Color, CompositionLayer, Contact, EmbeddedViewHandle, Matrix4, Mutator, Placement,
+    PointerReport, Rect, ReportedChange, SystemMouseCursorKind, TextDirection, TextInputHost,
+    ViewConstraints, ViewDelegate, ViewFocusDirection, ViewFocusState, ViewMetrics, ViewRef,
+    WindowConfig, WindowRef,
 };
 use waft_embedder_winit::{LinuxSettings, WinitEmbedder, WinitPlatform};
 use waft_foundation::{App, Handle, Listener, Ref, ValueListenable, ValueNotifier};
@@ -36,8 +37,6 @@ const WINDOW_BACKGROUND: Color = Color::from_argb(255, 236, 236, 230);
 const ADDED_BACKGROUND: Color = Color::from_argb(255, 40, 80, 140);
 const ADDED_TEXT: Color = Color::from_argb(255, 255, 255, 255);
 const CAPTION: Color = Color::from_argb(255, 60, 60, 60);
-/// What the app counts on of the macOS host, which embeds views on layers.
-const EMBEDS_VIEWS: &str = "the macOS host has a view embedder";
 /// The initial data of the view the app adds on its layer, which says it is the counter.
 const COUNTER: &str = "counter";
 
@@ -105,8 +104,8 @@ impl State for HomeState {
         let context = self.context(app);
         let window_view = View::of(app, context);
         let window = WindowScope::of(app, context);
-        add_counter_in(app, window_view, &window);
-        app.get_mut(self).forwarding = Some(Rc::new(Forwarding::new()));
+        let counter = add_counter_in(app, window_view, &window);
+        app.get_mut(self).forwarding = Some(Rc::new(Forwarding::to(counter)));
     }
 
     fn build(self: Handle<Self>, app: &mut App, _context: BuildContext) -> WidgetRef {
@@ -120,8 +119,12 @@ impl State for HomeState {
 }
 
 /// Asks for the counter's view on a layer placed in `window`, `window_view`'s; it arrives as every
-/// view does.
-fn add_counter_in(app: &mut App, window_view: ViewRef, window: &WindowRef) {
+/// view does. Answers its handle, which the frame callback that places the layer keeps too.
+fn add_counter_in(
+    app: &mut App,
+    window_view: ViewRef,
+    window: &WindowRef,
+) -> Rc<EmbeddedViewHandle> {
     let layer = app
         .platform()
         .compositor()
@@ -129,13 +132,17 @@ fn add_counter_in(app: &mut App, window_view: ViewRef, window: &WindowRef) {
         .make_layer(true);
     let metrics = added_metrics(&window_view.metrics());
     place_in_window(app, window, &layer, &metrics);
-    let host = Rc::new(ThroughWindow(Rc::clone(&window_view)));
+    let delegate = Rc::new(ThroughWindow(Rc::clone(&window_view)));
     let platform = app.platform();
-    let embedder = platform.view_embedder().expect(EMBEDS_VIEWS);
+    let embedder = platform
+        .view_embedder()
+        .expect("the macOS host has a view embedder");
     let counter = embedder
-        .add_view(&layer, metrics, host, Some(COUNTER.to_owned()))
+        .add_view(&layer, metrics, delegate, Some(COUNTER.to_owned()))
         .expect("the macOS host adds a view on a layer of its compositor's");
-    follow_window(app, window_view, layer, metrics, counter);
+    let counter = Rc::new(counter);
+    follow_window(app, window_view, layer, metrics, Rc::clone(&counter));
+    counter
 }
 
 /// The counter's view, once it has arrived.
@@ -204,7 +211,7 @@ fn follow_window(
     window_view: ViewRef,
     layer: Arc<dyn CompositionLayer>,
     placed_for: ViewMetrics,
-    counter: EmbeddedView,
+    counter: Rc<EmbeddedViewHandle>,
 ) {
     let placed_for = Cell::new(placed_for);
     SchedulerBinding::add_persistent_frame_callback(
@@ -230,13 +237,13 @@ fn follow_window(
 /// focus where it is; and it lies inside the window, under no bars of its own.
 struct ThroughWindow(ViewRef);
 
-impl ViewHost for ThroughWindow {
+impl ViewDelegate for ThroughWindow {
     fn text_input(&self) -> Option<&dyn TextInputHost> {
         None
     }
 
     fn activate_system_cursor(&self, device: i64, kind: SystemMouseCursorKind) {
-        self.0.host().activate_system_cursor(device, kind);
+        self.0.delegate().activate_system_cursor(device, kind);
     }
 
     fn request_focus_change(&self, _state: ViewFocusState, _direction: ViewFocusDirection) {}
@@ -250,12 +257,15 @@ impl ViewHost for ThroughWindow {
 /// the view's physical pixels, each device under a number of its own, random for each run, which
 /// none of the host's own devices takes.
 struct Forwarding {
+    counter: Rc<EmbeddedViewHandle>,
     device_numbers: RandomState,
 }
 
 impl Forwarding {
-    fn new() -> Forwarding {
+    /// Forwards to the view of `counter`, its handle.
+    fn to(counter: Rc<EmbeddedViewHandle>) -> Forwarding {
         Forwarding {
+            counter,
             device_numbers: RandomState::new(),
         }
     }
@@ -280,9 +290,7 @@ impl Forwarding {
             change,
             contact: Contact::default(),
         };
-        let platform = app.platform();
-        let embedder = platform.view_embedder().expect(EMBEDS_VIEWS);
-        embedder.send_pointer_reports(vec![report]);
+        self.counter.send_pointer_reports(vec![report]);
     }
 }
 

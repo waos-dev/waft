@@ -23,7 +23,7 @@ pub(crate) const VIEW_HEIGHT: f64 = 200.0;
 /// A fixed-size view at pixel ratio 1 that drops what it is given to present.
 #[derive(Default)]
 struct TestView {
-    host: waft_test::TestViewHost,
+    delegate: waft_test::TestViewDelegate,
 }
 
 impl EmbedderView for TestView {
@@ -42,8 +42,8 @@ impl EmbedderView for TestView {
 
     fn present(&self, _scene: std::sync::Arc<waft_embedder::Scene>, _size: waft_embedder::Size) {}
 
-    fn host(&self) -> &dyn waft_embedder::ViewHost {
-        &self.host
+    fn delegate(&self) -> &dyn waft_embedder::ViewDelegate {
+        &self.delegate
     }
 }
 
