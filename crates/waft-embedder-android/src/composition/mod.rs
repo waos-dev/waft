@@ -265,6 +265,39 @@ impl SurfaceControlLayer {
         }
     }
 
+    /// Places the layer's container under `parent` and updates its box and pixel ratio without
+    /// laying out its current children or buffer; used by the view layer immediately before
+    /// `present_in` or `show_children_in` installs the incoming frame's children.
+    fn attach_in(
+        &self,
+        transaction: &mut LayerTransaction,
+        parent: &SurfaceControl,
+        z: i32,
+        geometry: Option<Geometry>,
+        box_size: [f64; 2],
+        pixel_ratio: f64,
+    ) -> bool {
+        let mut state = self.state();
+        if state.surfaces_in(parent, transaction).is_none() {
+            return false;
+        }
+        let Some(surfaces) = &mut state.surfaces else {
+            return false;
+        };
+        transaction.set_properties(
+            &mut surfaces.container,
+            SurfaceProperties {
+                z_order: Some(z),
+                visible: Some(geometry.is_some()),
+                geometry,
+                ..SurfaceProperties::default()
+            },
+        );
+        state.pixel_ratio = Some(pixel_ratio);
+        state.box_size = Some(box_size);
+        true
+    }
+
     /// Shows the layer in `parent` at `z` among its siblings, where `geometry` says, or hides it
     /// where nothing of it shows, its box `box_size` of its own pixels, its children laid out at
     /// `pixel_ratio`; its surface controls are made under `parent` if it has none, and moved into
@@ -279,7 +312,7 @@ impl SurfaceControlLayer {
         pixel_ratio: f64,
     ) -> bool {
         let mut state = self.state();
-        let Some(new) = state.surfaces_in(parent, transaction) else {
+        let Some(attached_or_new) = state.surfaces_in(parent, transaction) else {
             return false;
         };
         let Some(surfaces) = &mut state.surfaces else {
@@ -294,7 +327,7 @@ impl SurfaceControlLayer {
                 ..SurfaceProperties::default()
             },
         );
-        if new
+        if attached_or_new
             || state.layout_incomplete
             || state.pixel_ratio != Some(pixel_ratio)
             || state.box_size != Some(box_size)
@@ -337,12 +370,12 @@ impl SurfaceControlLayer {
     /// Shows `children` alone in `transaction`, letting go of the children no longer named, with
     /// nothing above them: the buffer's surface control is detached from the tree so the display
     /// has no extra plane to blend, and the buffer it showed goes back to its producer once the
-    /// compositor is done with it.
+    /// compositor is done with it. Answers whether every child was laid out.
     fn show_children_in(
         &self,
         transaction: &mut LayerTransaction,
         children: Vec<(Arc<SurfaceControlLayer>, Placement)>,
-    ) {
+    ) -> bool {
         let mut state = self.state();
         state.system_picture = None;
         let withdrawn = state.shown.take();
@@ -350,7 +383,7 @@ impl SurfaceControlLayer {
             adopted_by(children, Placer::Layer(self.number)),
             transaction,
         );
-        state.show_in_place_of(transaction, withdrawn, self.opaque, true);
+        state.show_in_place_of(transaction, withdrawn, self.opaque, true)
     }
 
     /// Shows `frame` of `picture`, a picture the system draws onto the layer, in place of what
@@ -449,20 +482,21 @@ impl LayerState {
 
     /// Makes the layer's container under `parent` if it has none, or moves it into `parent` if it
     /// lies elsewhere or nowhere, as one let go and placed again does, and answers whether it is
-    /// new; `None` where the system made none.
+    /// new or was reattached from being detached; `None` where the system made none.
     fn surfaces_in(
         &mut self,
         parent: &SurfaceControl,
         transaction: &mut LayerTransaction,
     ) -> Option<bool> {
         if let Some(surfaces) = &mut self.surfaces {
+            let reattached = surfaces.parent.is_none();
             if surfaces.parent != Some(parent.number()) {
                 transaction
                     .transaction
                     .reparent(&surfaces.container.control, Some(parent));
                 surfaces.parent = Some(parent.number());
             }
-            return Some(false);
+            return Some(reattached);
         }
         let container = SurfaceControl::under(parent, c"waft composition layer")?;
         self.surfaces = Some(LayerSurfaces {
@@ -491,6 +525,19 @@ impl LayerState {
         let (Some(surfaces), Some(pixel_ratio)) = (&self.surfaces, self.pixel_ratio) else {
             return true;
         };
+        // A layer detached via `let_go()` (or whose parent was dropped) stays offscreen until a
+        // placer adopts it again; do not submit new buffers or trigger latch callbacks on an
+        // unparented surface control. If an earlier set buffer was just replaced or withdrawn,
+        // take off its buffer control so SurfaceFlinger drops it and reports its real release
+        // fence, and clear pending damage because reattachment creates a fresh buffer control.
+        // Note: attachment is tracked per immediate parent (`surfaces.parent`).
+        if surfaces.parent.is_none() {
+            if let Some(shown) = &mut self.shown {
+                shown.damage.clear();
+            }
+            self.empty_buffer_surface(transaction, true);
+            return true;
+        }
         let container = Arc::clone(&surfaces.container.control);
         let mut all_shown = true;
         for ((child, placement), z) in self.children.iter().zip(0..) {
@@ -572,25 +619,41 @@ impl CompositionLayer for SurfaceControlLayer {
         &self,
         buffer: Arc<dyn HardwareBuffer>,
         children: Vec<(Arc<dyn CompositionLayer>, Placement)>,
-        options: PresentOptions,
+        mut options: PresentOptions,
         released: Box<dyn FnOnce() + Send + Sync>,
     ) {
         let buffer: &dyn std::any::Any = &*buffer;
         let Some(buffer) = buffer.downcast_ref::<AndroidHardwareBuffer>() else {
             report_foreign_buffer();
+            if let Some(on_latched) = options.on_latched.take() {
+                on_latched.discard();
+            }
             released();
             return;
         };
-        let acquire_fence = match options.acquire_fence.map(acquire_fence::sync_file_of) {
+        let acquire_fence = match options
+            .acquire_fence
+            .take()
+            .map(acquire_fence::sync_file_of)
+        {
             Some(None) => {
                 report_foreign_fence();
+                if let Some(on_latched) = options.on_latched.take() {
+                    on_latched.discard();
+                }
                 released();
                 return;
             }
             own_or_none => own_or_none.flatten(),
         };
         let children = own_layers(&children);
-        let shown = Shown::presented(buffer.clone(), acquire_fence, options.damage, released);
+        let shown = Shown::presented(
+            buffer.clone(),
+            acquire_fence,
+            std::mem::take(&mut options.damage),
+            released,
+            options.on_latched.take(),
+        );
         self.transactions.transact(|transaction| {
             self.present_in(transaction, shown, children);
         });
@@ -610,11 +673,17 @@ impl Drop for SurfaceControlLayer {
     fn drop(&mut self) {
         let state = self.state.get_mut().unwrap_or_else(PoisonError::into_inner);
         let shown = state.shown.take();
-        // Take all children first and clear every placer before dropping any child or running any
-        // producer release callback, so callbacks may immediately reparent any sibling onto
-        // another layer.
+        // Take all children first and clear every child's `surfaces.parent` BEFORE releasing its
+        // `placer`, with no child reparent in `transact_for_a_dropped_layer` (which runs outside
+        // `Transactions.lock`): this layer's own container leaves its parent, taking children
+        // offscreen with it, while any thread that adopts a child afterward cannot race with an
+        // unlocked reparent-to-None or a stale `surfaces.parent = None` overwrite.
         let children = std::mem::take(&mut state.children);
         for (child, _) in &children {
+            if let Some(surfaces) = &mut child.state().surfaces {
+                surfaces.parent = None;
+            }
+            // Release last: from here another thread may adopt the child.
             *child.placer.lock().unwrap_or_else(PoisonError::into_inner) = None;
         }
         if let Some(surfaces) = state.surfaces.take() {

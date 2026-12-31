@@ -74,7 +74,7 @@ pub use clipboard::{
 };
 pub use composition::{
     AcceptedBuffers, AcceptedFormat, AcquireFence, CompositionLayer, Compositor, GpuMemory,
-    LayerPicture, PresentOptions,
+    LatchOutcome, LayerPicture, OnLatched, PresentOptions,
 };
 pub use cue::{
     Cue, CueAnchor, CueContent, CueImage, CueLine, CueTextAlignment, CueTextEdge, CueTextRun,

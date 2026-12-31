@@ -1173,7 +1173,7 @@ mod tests {
             Vec::new(),
             PresentOptions {
                 acquire_fence: Some(Box::new(ForeignFence)),
-                damage: Vec::new(),
+                ..PresentOptions::default()
             },
             Box::new(move || {
                 bump.fetch_add(1, Ordering::SeqCst);
@@ -1182,5 +1182,34 @@ mod tests {
         assert!(layer.current_picture().is_none());
         assert_eq!(MockLayer::of(&*layer).expect("mock layer").presents(), 0);
         assert_eq!(released.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_mock_layer_reports_unsupported_for_on_latched() {
+        use std::sync::Mutex;
+        use waft_embedder::{LatchOutcome, OnLatched};
+
+        let compositor = MockCompositor::new();
+        let layer = compositor.make_layer(true);
+        let outcome = Arc::new(Mutex::new(None));
+        let slot = Arc::clone(&outcome);
+        let buffer = Arc::new(MockHardwareBuffer {
+            width: 400,
+            height: 300,
+            format: HardwareBufferFormat::Bgra8,
+            usage: waft_embedder::HardwareBufferUsage::GPU_SAMPLED,
+        });
+        layer.present_with(
+            buffer,
+            Vec::new(),
+            PresentOptions {
+                on_latched: Some(OnLatched::new(move |value| {
+                    *slot.lock().unwrap() = Some(value);
+                })),
+                ..PresentOptions::default()
+            },
+            Box::new(|| {}),
+        );
+        assert_eq!(*outcome.lock().unwrap(), Some(LatchOutcome::Unsupported));
     }
 }

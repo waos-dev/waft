@@ -16,13 +16,15 @@
 use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use waft_embedder::LatchOutcome;
+
 use crate::releases::{Release, Releases};
 use crate::surface_control::{PreviousRelease, SurfaceControl, Transaction};
 use crate::surface_damage::{OnScreen, SurfaceDamage};
 use crate::surface_properties::SurfaceProperties;
 
 use super::SurfaceControlLayer;
-use super::buffers::Shown;
+use super::buffers::{PendingLatch, Shown};
 
 /// What every layer shares: the lock transactions are built and applied under, and the thread that
 /// waits on release fences.
@@ -65,6 +67,7 @@ impl Transactions {
             releases: Arc::clone(&self.releases),
             replaced: Vec::new(),
             damaged: Vec::new(),
+            latched: Vec::new(),
             afterwards: Afterwards::new(Arc::clone(&self.releases)),
         };
         build(&mut transaction);
@@ -98,6 +101,8 @@ pub(super) struct LayerTransaction {
     replaced: Vec<(Arc<SurfaceControl>, Release)>,
     /// The buffers it sets with damage, each to be known on screen once it is complete.
     damaged: Vec<OnScreen>,
+    /// Latch feedback for buffers set in this transaction, notified at `OnComplete`.
+    latched: Vec<PendingLatch>,
     afterwards: Afterwards,
 }
 
@@ -106,6 +111,8 @@ struct Afterwards {
     releases: Arc<Releases>,
     /// Releases of buffers never shown, each waiting on its unsubmitted acquire fence if any.
     released: Vec<(Option<OwnedFd>, Release)>,
+    /// Latch callbacks of buffers never set in a transaction, discarded outside the lock.
+    discarded: Vec<PendingLatch>,
     /// Layers let go, held until the transaction that takes them down is applied.
     kept: Vec<Arc<SurfaceControlLayer>>,
 }
@@ -115,6 +122,7 @@ impl Afterwards {
         Afterwards {
             releases,
             released: Vec::new(),
+            discarded: Vec::new(),
             kept: Vec::new(),
         }
     }
@@ -149,6 +157,9 @@ impl LayerTransaction {
         let acquire_fence = shown.acquire_fence.take();
         self.transaction
             .set_buffer(&surface.control, buffer, acquire_fence);
+        if let Some(latch) = shown.latch.take() {
+            self.latched.push(latch);
+        }
         shown.set = true;
     }
 
@@ -163,7 +174,10 @@ impl LayerTransaction {
     /// `gone`, which `surface` showed until this transaction where it was set, goes back to its
     /// producer once the system is done with it, or once its unsubmitted acquire fence signals
     /// where it was never set.
-    pub(super) fn give_back(&mut self, gone: Shown, surface: Option<&LayerSurface>) {
+    pub(super) fn give_back(&mut self, mut gone: Shown, surface: Option<&LayerSurface>) {
+        if let Some(latch) = gone.latch.take() {
+            self.afterwards.discarded.push(latch);
+        }
         let Some(release) = gone.release else {
             return;
         };
@@ -197,18 +211,29 @@ impl LayerTransaction {
     /// Has the transaction's completion hand the release of each buffer it took off to the thread
     /// that waits on fences, and say that the buffers it set with damage are on screen.
     fn follow_completion(&mut self) {
-        if self.replaced.is_empty() && self.damaged.is_empty() {
+        if self.replaced.is_empty() && self.damaged.is_empty() && self.latched.is_empty() {
             return;
         }
         let replaced = std::mem::take(&mut self.replaced);
         let damaged = std::mem::take(&mut self.damaged);
+        let latched = std::mem::take(&mut self.latched);
         let releases = Arc::clone(&self.releases);
         self.transaction.on_complete(move |completion| {
             damaged.iter().for_each(OnScreen::set);
+            // Hand over previous release fences before running producer latch callbacks so a
+            // callback cannot delay unrelated buffer returns.
             for (surface, release) in replaced {
                 match completion.previous_release(&surface) {
                     PreviousRelease::Fence(fence) => releases.after(Some(fence), release),
                     PreviousRelease::Free | PreviousRelease::NotReported => release.run(),
+                }
+            }
+            if !latched.is_empty() {
+                let outcome = completion
+                    .latch_time()
+                    .map_or(LatchOutcome::Discarded, LatchOutcome::Latched);
+                for pending in latched {
+                    pending.notify(outcome);
                 }
             }
         });
@@ -217,6 +242,7 @@ impl LayerTransaction {
 
 impl Afterwards {
     fn finish(self) {
+        drop(self.discarded);
         for (fence, release) in self.released {
             self.releases.after(fence, release);
         }

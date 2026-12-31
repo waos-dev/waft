@@ -940,7 +940,7 @@ mod tests {
             Vec::new(),
             PresentOptions {
                 acquire_fence: Some(Box::new(ForeignFence)),
-                damage: Vec::new(),
+                ..PresentOptions::default()
             },
             Box::new(move || mark.store(true, Ordering::SeqCst)),
         );

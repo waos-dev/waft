@@ -203,10 +203,14 @@ impl SurfaceControlViewLayer {
                 }
             }
             FrameDrawing::Undrawn => {
-                if !self.show(slices, pixel_ratio, None) {
+                let shown = self.show(slices, pixel_ratio, None);
+                // Drop the buffer pool even if a child layer failed layout: `show_children_in` has
+                // already detached the view's buffer control, so on Android < 14 the release may
+                // fire before the display stops scanning out its last buffer.
+                self.buffers = None;
+                if !shown {
                     return Err(valo::Refused::Lost);
                 }
-                self.buffers = None;
                 self.renderer.frame_left_undrawn(Instant::now());
             }
         }
@@ -271,7 +275,7 @@ impl SurfaceControlViewLayer {
             if layer.adopted_by(super::Placer::Window(self.view)) {
                 let filling = Some(layer_geometry::filling(self.size));
                 let box_size = self.size.map(f64::from);
-                if !layer.show_in(
+                if !layer.attach_in(
                     transaction,
                     &window.control,
                     0,
@@ -287,10 +291,7 @@ impl SurfaceControlViewLayer {
             }
             shown = match drawn {
                 Some(drawn) => layer.present_in(transaction, drawn.into_shown(), children),
-                None => {
-                    layer.show_children_in(transaction, children);
-                    true
-                }
+                None => layer.show_children_in(transaction, children),
             };
         });
         shown
@@ -308,7 +309,13 @@ struct DrawnFrame {
 impl DrawnFrame {
     /// The frame as the layer shows it, all of it drawn anew.
     fn into_shown(self) -> Shown {
-        Shown::presented(self.buffer, self.acquire_fence, Vec::new(), self.released)
+        Shown::presented(
+            self.buffer,
+            self.acquire_fence,
+            Vec::new(),
+            self.released,
+            None,
+        )
     }
 }
 

@@ -16,6 +16,8 @@ use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use std::time::Instant;
+
 use ndk::hardware_buffer::HardwareBufferRef;
 use ndk::native_window::NativeWindow;
 use ndk_sys::{AHardwareBuffer, ANativeWindow, ARect};
@@ -125,6 +127,7 @@ unsafe extern "C" {
         stats: *mut ASurfaceTransactionStats,
         surface_control: *mut ASurfaceControl,
     ) -> i32;
+    fn ASurfaceTransactionStats_getLatchTime(stats: *mut ASurfaceTransactionStats) -> i64;
 }
 
 /// `ASURFACE_TRANSACTION_VISIBILITY_HIDE` and `_SHOW`.
@@ -243,8 +246,8 @@ impl Transaction {
     /// `region`, non-empty rectangles `[left, top, right, bottom]` in its pixels. `surface` keeps
     /// the region until a transaction says another.
     pub(crate) fn set_damage_region(&mut self, surface: &SurfaceControl, region: &[[i32; 4]]) {
-        // SurfaceFlinger rejects transactions carrying an empty damage rectangle; callers pass the
-        // explicit full buffer rectangle instead (`surface_damage.rs`).
+        // Callers pass the explicit full buffer rectangle for full damage (`surface_damage.rs`) so
+        // every rect handed to `ASurfaceTransaction_setDamageRegion` is strictly non-empty.
         debug_assert!(
             !region.is_empty() && region.iter().all(|[l, t, r, b]| l < r && t < b),
             "damage region rectangles must be non-empty"
@@ -365,6 +368,14 @@ pub(crate) enum PreviousRelease {
 }
 
 impl Completion {
+    /// When SurfaceFlinger latched this transaction, mapped onto `web_time::Instant` (`None` if
+    /// the system reports no latch time, i.e. `-1`).
+    pub(crate) fn latch_time(&self) -> Option<Instant> {
+        // SAFETY: `self.stats` is valid for the duration of the `on_complete` callback.
+        let nanos = unsafe { ASurfaceTransactionStats_getLatchTime(self.stats) };
+        (nanos >= 0).then(|| crate::vsync::instant_of(nanos))
+    }
+
     /// The release of the buffer `surface` showed before the transaction's: the fence the system
     /// hands over for it, which signals once the compositor is done with it.
     pub(crate) fn previous_release(&self, surface: &SurfaceControl) -> PreviousRelease {

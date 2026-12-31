@@ -7,11 +7,35 @@
 use std::os::fd::OwnedFd;
 
 use ndk::hardware_buffer::HardwareBufferRef;
-use waft_embedder::PixelRect;
+use waft_embedder::{LatchOutcome, OnLatched, PixelRect};
 
 use crate::buffer_transform::BufferTransform;
 use crate::hardware_buffers::{AndroidHardwareBuffer, PrivatePicture};
 use crate::releases::{self, OnReleased, Release};
+
+/// An accepted [`OnLatched`] owned by Android's composition layer. Dropping it without notifying
+/// reports [`LatchOutcome::Discarded`] rather than `Unsupported`.
+pub(super) struct PendingLatch(Option<OnLatched>);
+
+impl PendingLatch {
+    pub(super) fn new(callback: OnLatched) -> Self {
+        Self(Some(callback))
+    }
+
+    pub(super) fn notify(mut self, outcome: LatchOutcome) {
+        if let Some(callback) = self.0.take() {
+            callback.notify(outcome);
+        }
+    }
+}
+
+impl Drop for PendingLatch {
+    fn drop(&mut self) {
+        if let Some(callback) = self.0.take() {
+            callback.discard();
+        }
+    }
+}
 
 /// What a layer shows: a buffer a producer presented, or a frame of a picture the system draws
 /// onto the layer, in the system's own format.
@@ -54,6 +78,8 @@ pub(super) struct Shown {
     pub(super) damage: Vec<PixelRect>,
     /// Its release, while the layer holds it: `None` once the system does.
     pub(super) release: Option<Release>,
+    /// Latch feedback while the layer holds it: `None` once handed to a transaction.
+    pub(super) latch: Option<PendingLatch>,
     pub(super) set: bool,
     /// How a system's frame is turned, shown whole within the layer's box; `None` for a
     /// producer's buffer, which fills the layer as it is.
@@ -68,6 +94,7 @@ impl Shown {
         acquire_fence: Option<OwnedFd>,
         damage: Vec<PixelRect>,
         released: OnReleased,
+        on_latched: Option<OnLatched>,
     ) -> Shown {
         let readback = match &acquire_fence {
             None => ReadbackState::Ready,
@@ -78,6 +105,7 @@ impl Shown {
         };
         Shown {
             release: Some(Release::new(buffer.clone(), released)),
+            latch: on_latched.map(PendingLatch::new),
             buffer: ShownBuffer::Presented(buffer),
             acquire_fence,
             readback,
@@ -96,6 +124,7 @@ impl Shown {
     ) -> Shown {
         Shown {
             release: Some(Release::new(picture.clone(), released)),
+            latch: None,
             buffer: ShownBuffer::System(picture),
             acquire_fence: None,
             readback: ReadbackState::Ready,
