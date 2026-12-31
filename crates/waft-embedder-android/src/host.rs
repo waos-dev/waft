@@ -639,10 +639,9 @@ impl<C: EmbedderClient> Host<C> {
         let scroll_factors = view_handle.scroll_factors();
         // As the engine compares it: a source that is a mouse's alone.
         let from_mouse = motion.source() == Source::Mouse;
-        let reports: Vec<_> = crate::input::reports_of(motion, view, scroll_factors)
-            .into_iter()
-            .filter_map(|report| view_handle.take_trackpad_report(report, from_mouse))
-            .collect();
+        let classification = crate::input::classification_of(motion);
+        let reports = crate::input::reports_of(motion, view, scroll_factors);
+        let reports = view_handle.take_trackpad_reports(reports, from_mouse, classification);
         if reports.is_empty() {
             return;
         }

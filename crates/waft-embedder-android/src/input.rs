@@ -2,6 +2,11 @@
 //! there, a device's add, each press's identifier and the deltas are the converter's
 //! (`PointerDataPacketConverter`), which the client runs.
 
+// Querying API 33+ `AMotionEvent_getClassification` via `dlsym` and historical gesture axes
+// requires FFI to `libandroid`.
+#![allow(unsafe_code)]
+
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use ndk::event::{Axis, MotionAction, MotionEvent, Pointer, Source, ToolType};
@@ -10,6 +15,83 @@ use waft_embedder::{Contact, PointerDeviceKind, PointerReport, ReportedChange, V
 use crate::pointer::{
     buttons_of, device_id, kind_of_tool, leaves_as_hover_ends, scaled_scroll_delta, tool,
 };
+use crate::trackpad::Classification;
+
+/// `AMOTION_EVENT_AXIS_GESTURE_PINCH_SCALE_FACTOR` (API 34).
+const AXIS_GESTURE_PINCH_SCALE_FACTOR: i32 = 52;
+/// `AMOTION_EVENT_CLASSIFICATION_*` (API 34).
+const CLASSIFICATION_TWO_FINGER_SWIPE: i32 = 3;
+const CLASSIFICATION_MULTI_FINGER_SWIPE: i32 = 4;
+const CLASSIFICATION_PINCH: i32 = 5;
+
+/// Android's classification of `event` (`AMotionEvent_getClassification`, API 33+), with the
+/// combined pinch scale factor across batched historical samples for `Pinch`.
+pub(crate) fn classification_of(event: &MotionEvent) -> Classification {
+    type GetClassification = unsafe extern "C" fn(*const ndk_sys::AInputEvent) -> i32;
+    static GET_CLASSIFICATION: OnceLock<Option<GetClassification>> = OnceLock::new();
+    let get = *GET_CLASSIFICATION.get_or_init(|| {
+        // SAFETY: `RTLD_DEFAULT` and a NUL-terminated symbol name in `libandroid`.
+        let sym = unsafe {
+            libc::dlsym(
+                libc::RTLD_DEFAULT,
+                c"AMotionEvent_getClassification".as_ptr(),
+            )
+        };
+        if sym.is_null() {
+            None
+        } else {
+            // SAFETY: `AMotionEvent_getClassification` has the exact C signature above on API 33+.
+            Some(unsafe { std::mem::transmute::<*mut libc::c_void, GetClassification>(sym) })
+        }
+    });
+    let Some(get) = get else {
+        return Classification::None;
+    };
+    // SAFETY: `event.ptr()` is a valid `AInputEvent` of motion type.
+    let raw = unsafe { get(event.ptr().as_ptr()) };
+    match raw {
+        CLASSIFICATION_TWO_FINGER_SWIPE => Classification::TwoFingerSwipe,
+        CLASSIFICATION_MULTI_FINGER_SWIPE => Classification::MultiFingerSwipe,
+        CLASSIFICATION_PINCH => Classification::Pinch {
+            scale_factor: pinch_scale_factor(event),
+        },
+        _ => Classification::None,
+    }
+}
+
+/// Multiplies `AXIS_GESTURE_PINCH_SCALE_FACTOR` across all batched historical samples and the
+/// current sample on pointer 0 (where Android reports touchpad pinch scale deltas).
+fn pinch_scale_factor(event: &MotionEvent) -> f64 {
+    if event.pointer_count() == 0 {
+        return 1.0;
+    }
+    let ptr = event.ptr().as_ptr();
+    let mut scale = 1.0_f64;
+    // SAFETY: `ptr` is a valid motion event with at least one pointer (`pointer_index = 0`).
+    let history = unsafe { ndk_sys::AMotionEvent_getHistorySize(ptr) };
+    for index in 0..history {
+        // SAFETY: `index < history` and `pointer_index = 0 < pointer_count`.
+        let factor = f64::from(unsafe {
+            ndk_sys::AMotionEvent_getHistoricalAxisValue(
+                ptr,
+                AXIS_GESTURE_PINCH_SCALE_FACTOR,
+                0,
+                index,
+            )
+        });
+        if factor.is_finite() && factor > 0.0 {
+            scale *= factor;
+        }
+    }
+    // SAFETY: `pointer_index = 0 < pointer_count`.
+    let current = f64::from(unsafe {
+        ndk_sys::AMotionEvent_getAxisValue(ptr, AXIS_GESTURE_PINCH_SCALE_FACTOR, 0)
+    });
+    if current.is_finite() && current > 0.0 {
+        scale *= current;
+    }
+    scale
+}
 
 /// Whether `event` is a mouse's, as `MotionEvent.isFromSource(InputDevice.SOURCE_MOUSE)`: a
 /// touchpad's and a drawing tablet's are too.

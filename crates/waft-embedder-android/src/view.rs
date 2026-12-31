@@ -322,13 +322,16 @@ impl AndroidView {
         self.on_screen.set(false);
     }
 
-    /// Passes `report` through this view's trackpad pan recognizer.
-    pub(crate) fn take_trackpad_report(
+    /// Passes one motion event's reports through this view's trackpad gesture recognizer.
+    pub(crate) fn take_trackpad_reports(
         &self,
-        report: waft_embedder::PointerReport,
+        reports: Vec<waft_embedder::PointerReport>,
         from_mouse: bool,
-    ) -> Option<waft_embedder::PointerReport> {
-        self.trackpad.borrow_mut().take(report, from_mouse)
+        classification: crate::trackpad::Classification,
+    ) -> Vec<waft_embedder::PointerReport> {
+        self.trackpad
+            .borrow_mut()
+            .take_event(reports, from_mouse, classification)
     }
 
     /// Clears ongoing trackpad pans when this view's input queue is detached.

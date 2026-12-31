@@ -1,37 +1,275 @@
-//! A trackpad's pans, where the system reports them as a mouse that presses with no button held, as
-//! ARC does on a Chromebook, told as Flutter's pan-zoom pointer: the engine's
-//! `AndroidTouchProcessor` and its `ongoingPans`.
+//! A trackpad's gestures as Flutter's pan-zoom pointer:
 //!
-//! The NDK names a trackpad's gestures itself only from API 33 (`AMotionEvent_getClassification`),
-//! past the least the host runs on, so the buttons tell a pan here, as in the engine.
+//! - On Android 14+ (API 34+), `AMotionEvent_getClassification` marks touchpad two-finger swipes
+//!   (`TWO_FINGER_SWIPE`) and two-finger pinches (`PINCH`, carrying per-sample
+//!   `AXIS_GESTURE_PINCH_SCALE_FACTOR`), while marking three-or-more-finger swipes
+//!   (`MULTI_FINGER_SWIPE`) as belonging to system UI.
+//! - On earlier releases and ChromeOS ARC, a trackpad pan arrives as a mouse press with no button
+//!   held (`AndroidTouchProcessor`'s `ongoingPans`).
 
 use std::collections::HashMap;
 
 use waft_embedder::{PointerDeviceKind, PointerReport, ReportedChange};
 
-/// The pans under way.
+/// How Android classified a motion event (`AMotionEvent_getClassification`, API 33+).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum Classification {
+    #[default]
+    None,
+    /// `AMOTION_EVENT_CLASSIFICATION_TWO_FINGER_SWIPE` (3, API 34+).
+    TwoFingerSwipe,
+    /// `AMOTION_EVENT_CLASSIFICATION_MULTI_FINGER_SWIPE` (4, API 34+): system UI gestures only.
+    MultiFingerSwipe,
+    /// `AMOTION_EVENT_CLASSIFICATION_PINCH` (5, API 34+), with the combined multiplicative
+    /// `AXIS_GESTURE_PINCH_SCALE_FACTOR` across batched historical samples and the current sample.
+    Pinch { scale_factor: f64 },
+}
+
+/// Active state of an Android 14+ classified touchpad gesture.
+enum Classified {
+    /// `CLASSIFICATION_TWO_FINGER_SWIPE`: single synthetic finger dragging from `start`.
+    Swipe { device: i64, start: [f64; 2] },
+    /// `CLASSIFICATION_PINCH`: first synthetic pointer saw `Down`; waiting for the second pointer
+    /// `Down` so the cursor midpoint is known.
+    PinchStarting { device: i64, first: [f64; 2] },
+    /// `CLASSIFICATION_PINCH`: both synthetic pointers are down and `PanZoomStart` has been sent.
+    PinchActive {
+        device: i64,
+        center: [f64; 2],
+        scale: f64,
+    },
+    /// `CLASSIFICATION_PINCH`: `PanZoomEnd` has been sent on the first lifted pointer; draining the
+    /// remaining synthetic pointer's `Up` / `Remove`.
+    PinchEnding,
+}
+
+/// The trackpad gestures under way on one view.
 #[derive(Default)]
 pub(crate) struct Trackpad {
-    /// Where each started, by its device.
+    /// Legacy pre-API-34 / ChromeOS ARC mouse-without-button pans under way, by device.
     pans: HashMap<i64, [f64; 2]>,
+    /// Active Android 14+ classified touchpad gesture, if any.
+    classified: Option<Classified>,
 }
 
 impl Trackpad {
-    /// Forgets every ongoing pan, e.g. when a view loses its window or input queue.
+    /// Forgets every ongoing gesture, e.g. when a view loses its window or input queue.
     #[cfg(target_os = "android")]
     pub(crate) fn clear(&mut self) {
         self.pans.clear();
+        self.classified = None;
     }
 
-    /// What the framework takes for `report`, which a mouse's event made if `from_mouse`: itself,
-    /// or, from a press with no button until its device lifts, the pan's part of it, which stays
-    /// where it started. A pan takes nothing else, such as a hover; a buttoned press or device
-    /// removal clears any stale pan whose lift was missed.
+    /// Translates the reports from one Android `MotionEvent` into framework reports, turning
+    /// trackpad pans and pinches into `PointerDeviceKind::Trackpad` pan-zoom streams.
+    pub(crate) fn take_event(
+        &mut self,
+        reports: Vec<PointerReport>,
+        from_mouse: bool,
+        classification: Classification,
+    ) -> Vec<PointerReport> {
+        match classification {
+            Classification::MultiFingerSwipe => {
+                // System UI owns 3+ finger touchpad swipes; never leak synthetic fingers to apps.
+                let mut out = Vec::new();
+                self.cancel_classified_into(&mut out, reports.first());
+                out
+            }
+            Classification::Pinch { scale_factor } => self.take_pinch(reports, scale_factor),
+            Classification::TwoFingerSwipe => self.take_swipe(reports),
+            Classification::None => {
+                let mut out = Vec::new();
+                self.cancel_classified_into(&mut out, reports.first());
+                for report in reports {
+                    if let Some(mapped) = self.take_legacy(report, from_mouse) {
+                        out.push(mapped);
+                    }
+                }
+                out
+            }
+        }
+    }
+
+    /// Legacy single-report entry kept for unit tests covering the pre-API-34 path.
+    #[cfg(test)]
     pub(crate) fn take(
         &mut self,
         report: PointerReport,
         from_mouse: bool,
     ) -> Option<PointerReport> {
+        self.take_legacy(report, from_mouse)
+    }
+
+    fn take_swipe(&mut self, reports: Vec<PointerReport>) -> Vec<PointerReport> {
+        let mut out = Vec::new();
+        if !matches!(self.classified, Some(Classified::Swipe { .. })) {
+            self.cancel_classified_into(&mut out, reports.first());
+        }
+        for report in reports {
+            if matches!(report.change, ReportedChange::Down { .. }) {
+                self.classified = Some(Classified::Swipe {
+                    device: report.device,
+                    start: report.position,
+                });
+            }
+            let Some(Classified::Swipe { device, start }) = self.classified else {
+                continue;
+            };
+            if report.device != device {
+                continue;
+            }
+            let Some(change) = pan_change(report.change, start, report.position) else {
+                continue;
+            };
+            if change == ReportedChange::PanZoomEnd {
+                self.classified = None;
+            }
+            out.push(PointerReport {
+                kind: PointerDeviceKind::Trackpad,
+                position: start,
+                change,
+                ..report
+            });
+        }
+        out
+    }
+
+    fn take_pinch(&mut self, reports: Vec<PointerReport>, scale_factor: f64) -> Vec<PointerReport> {
+        let mut out = Vec::new();
+        let Some(&first) = reports.first() else {
+            return out;
+        };
+        if matches!(self.classified, Some(Classified::Swipe { .. })) {
+            self.cancel_classified_into(&mut out, Some(&first));
+        }
+        let has_down = reports
+            .iter()
+            .any(|report| matches!(report.change, ReportedChange::Down { .. }));
+        let has_up_or_cancel = reports.iter().any(|report| {
+            matches!(
+                report.change,
+                ReportedChange::Up { .. } | ReportedChange::Cancel { .. }
+            )
+        });
+        let has_move = reports
+            .iter()
+            .any(|report| matches!(report.change, ReportedChange::Move { .. }));
+
+        if has_down {
+            match self.classified.take() {
+                None | Some(Classified::PinchEnding) => {
+                    self.classified = Some(Classified::PinchStarting {
+                        device: first.device,
+                        first: first.position,
+                    });
+                }
+                Some(Classified::PinchStarting {
+                    device,
+                    first: first_pos,
+                }) => {
+                    let center = [
+                        (first_pos[0] + first.position[0]) * 0.5,
+                        (first_pos[1] + first.position[1]) * 0.5,
+                    ];
+                    self.classified = Some(Classified::PinchActive {
+                        device,
+                        center,
+                        scale: 1.0,
+                    });
+                    out.push(PointerReport {
+                        kind: PointerDeviceKind::Trackpad,
+                        device,
+                        position: center,
+                        change: ReportedChange::PanZoomStart,
+                        ..first
+                    });
+                }
+                Some(active @ Classified::PinchActive { .. }) => {
+                    self.classified = Some(active);
+                }
+                Some(Classified::Swipe { .. }) => {}
+            }
+            return out;
+        }
+
+        if has_up_or_cancel {
+            match self.classified.take() {
+                Some(Classified::PinchActive { device, center, .. }) => {
+                    out.push(PointerReport {
+                        kind: PointerDeviceKind::Trackpad,
+                        device,
+                        position: center,
+                        change: ReportedChange::PanZoomEnd,
+                        ..first
+                    });
+                    self.classified = Some(Classified::PinchEnding);
+                }
+                Some(Classified::PinchStarting { .. } | Classified::PinchEnding)
+                | Some(Classified::Swipe { .. })
+                | None => {
+                    self.classified = None;
+                }
+            }
+            return out;
+        }
+
+        if has_move
+            && let Some(Classified::PinchActive {
+                device,
+                center,
+                scale,
+            }) = &mut self.classified
+        {
+            if scale_factor.is_finite() && scale_factor > 0.0 {
+                *scale *= scale_factor;
+            }
+            out.push(PointerReport {
+                kind: PointerDeviceKind::Trackpad,
+                device: *device,
+                position: *center,
+                change: ReportedChange::PanZoomUpdate {
+                    pan: [0.0, 0.0],
+                    scale: *scale,
+                    rotation: 0.0,
+                },
+                ..first
+            });
+        }
+        out
+    }
+
+    fn cancel_classified_into(
+        &mut self,
+        out: &mut Vec<PointerReport>,
+        template: Option<&PointerReport>,
+    ) {
+        match self.classified.take() {
+            Some(
+                Classified::Swipe {
+                    device,
+                    start: position,
+                }
+                | Classified::PinchActive {
+                    device,
+                    center: position,
+                    ..
+                },
+            ) => {
+                if let Some(template) = template {
+                    out.push(PointerReport {
+                        kind: PointerDeviceKind::Trackpad,
+                        device,
+                        position,
+                        change: ReportedChange::PanZoomEnd,
+                        ..*template
+                    });
+                }
+            }
+            Some(Classified::PinchStarting { .. } | Classified::PinchEnding) | None => {}
+        }
+    }
+
+    fn take_legacy(&mut self, report: PointerReport, from_mouse: bool) -> Option<PointerReport> {
         if from_mouse && presses_no_button(&report) {
             self.pans.insert(report.device, report.position);
         } else if matches!(
@@ -180,5 +418,192 @@ mod tests {
 
         let hover = mouse(ReportedChange::Hover { buttons: 0 }, START);
         assert_eq!(trackpad.take(hover, true), Some(hover));
+    }
+
+    fn finger(device: i64, change: ReportedChange, position: [f64; 2]) -> PointerReport {
+        PointerReport {
+            view_id: ViewId(0),
+            time_stamp: Duration::ZERO,
+            device,
+            kind: PointerDeviceKind::Touch,
+            position,
+            change,
+            contact: Contact::default(),
+        }
+    }
+
+    #[test]
+    fn classified_two_finger_swipe_becomes_pan_and_suppresses_synthetic_remove() {
+        let mut trackpad = Trackpad::default();
+        let started = trackpad.take_event(
+            vec![finger(1, ReportedChange::Down { buttons: 0 }, START)],
+            true,
+            Classification::TwoFingerSwipe,
+        );
+        assert_eq!(started.len(), 1);
+        assert_eq!(started[0].kind, PointerDeviceKind::Trackpad);
+        assert_eq!(started[0].change, ReportedChange::PanZoomStart);
+        assert_eq!(started[0].position, START);
+
+        let moved = trackpad.take_event(
+            vec![finger(
+                1,
+                ReportedChange::Move { buttons: 0 },
+                [120.0, 170.0],
+            )],
+            true,
+            Classification::TwoFingerSwipe,
+        );
+        assert_eq!(moved.len(), 1);
+        assert_eq!(moved[0].position, START);
+        assert_eq!(
+            moved[0].change,
+            ReportedChange::PanZoomUpdate {
+                pan: [20.0, -30.0],
+                scale: 1.0,
+                rotation: 0.0,
+            }
+        );
+
+        let ended = trackpad.take_event(
+            vec![
+                finger(1, ReportedChange::Up { buttons: 0 }, [120.0, 170.0]),
+                finger(1, ReportedChange::Remove, [120.0, 170.0]),
+            ],
+            true,
+            Classification::TwoFingerSwipe,
+        );
+        assert_eq!(ended.len(), 1);
+        assert_eq!(ended[0].change, ReportedChange::PanZoomEnd);
+    }
+
+    #[test]
+    fn classified_pinch_accumulates_scale_once_per_move_around_cursor_midpoint() {
+        let mut trackpad = Trackpad::default();
+        // First synthetic pointer down waits for second pointer to establish cursor midpoint.
+        let p0 = trackpad.take_event(
+            vec![finger(
+                1,
+                ReportedChange::Down { buttons: 0 },
+                [150.0, 200.0],
+            )],
+            true,
+            Classification::Pinch { scale_factor: 1.0 },
+        );
+        assert!(p0.is_empty());
+
+        let started = trackpad.take_event(
+            vec![finger(
+                2,
+                ReportedChange::Down { buttons: 0 },
+                [250.0, 200.0],
+            )],
+            true,
+            Classification::Pinch { scale_factor: 1.0 },
+        );
+        assert_eq!(started.len(), 1);
+        assert_eq!(started[0].kind, PointerDeviceKind::Trackpad);
+        assert_eq!(started[0].device, 1);
+        assert_eq!(started[0].position, [200.0, 200.0]);
+        assert_eq!(started[0].change, ReportedChange::PanZoomStart);
+
+        // Two synthetic pointers move together; scale_factor must be multiplied once, not twice.
+        let move1 = trackpad.take_event(
+            vec![
+                finger(1, ReportedChange::Move { buttons: 0 }, [140.0, 200.0]),
+                finger(2, ReportedChange::Move { buttons: 0 }, [260.0, 200.0]),
+            ],
+            true,
+            Classification::Pinch { scale_factor: 1.2 },
+        );
+        assert_eq!(move1.len(), 1);
+        assert_eq!(move1[0].position, [200.0, 200.0]);
+        assert_eq!(
+            move1[0].change,
+            ReportedChange::PanZoomUpdate {
+                pan: [0.0, 0.0],
+                scale: 1.2,
+                rotation: 0.0,
+            }
+        );
+
+        let move2 = trackpad.take_event(
+            vec![
+                finger(1, ReportedChange::Move { buttons: 0 }, [110.0, 200.0]),
+                finger(2, ReportedChange::Move { buttons: 0 }, [290.0, 200.0]),
+            ],
+            true,
+            Classification::Pinch { scale_factor: 1.5 },
+        );
+        assert_eq!(move2.len(), 1);
+        match move2[0].change {
+            ReportedChange::PanZoomUpdate { scale, .. } => {
+                assert!((scale - 1.8).abs() < 1e-9, "got {scale}");
+            }
+            other => panic!("expected PanZoomUpdate, got {other:?}"),
+        }
+
+        // First pointer lifts: emits PanZoomEnd once.
+        let end1 = trackpad.take_event(
+            vec![
+                finger(2, ReportedChange::Up { buttons: 0 }, [290.0, 200.0]),
+                finger(2, ReportedChange::Remove, [290.0, 200.0]),
+            ],
+            true,
+            Classification::Pinch { scale_factor: 1.0 },
+        );
+        assert_eq!(end1.len(), 1);
+        assert_eq!(end1[0].change, ReportedChange::PanZoomEnd);
+
+        // Second pointer lifts: drained without extra PanZoomEnd or synthetic Touch Remove.
+        let end2 = trackpad.take_event(
+            vec![
+                finger(1, ReportedChange::Up { buttons: 0 }, [110.0, 200.0]),
+                finger(1, ReportedChange::Remove, [110.0, 200.0]),
+            ],
+            true,
+            Classification::Pinch { scale_factor: 1.0 },
+        );
+        assert!(end2.is_empty());
+    }
+
+    #[test]
+    fn multi_finger_swipe_does_not_leak_synthetic_touches() {
+        let mut trackpad = Trackpad::default();
+        let leaked = trackpad.take_event(
+            vec![
+                finger(1, ReportedChange::Down { buttons: 0 }, [100.0, 100.0]),
+                finger(2, ReportedChange::Down { buttons: 0 }, [200.0, 100.0]),
+                finger(3, ReportedChange::Down { buttons: 0 }, [300.0, 100.0]),
+            ],
+            true,
+            Classification::MultiFingerSwipe,
+        );
+        assert!(leaked.is_empty());
+    }
+
+    #[test]
+    fn multi_finger_swipe_ends_an_active_two_finger_swipe() {
+        let mut trackpad = Trackpad::default();
+        let started = trackpad.take_event(
+            vec![finger(1, ReportedChange::Down { buttons: 0 }, START)],
+            true,
+            Classification::TwoFingerSwipe,
+        );
+        assert_eq!(started.len(), 1);
+        assert_eq!(started[0].change, ReportedChange::PanZoomStart);
+
+        let interrupted = trackpad.take_event(
+            vec![
+                finger(1, ReportedChange::Move { buttons: 0 }, [120.0, 200.0]),
+                finger(2, ReportedChange::Move { buttons: 0 }, [220.0, 200.0]),
+                finger(3, ReportedChange::Move { buttons: 0 }, [320.0, 200.0]),
+            ],
+            true,
+            Classification::MultiFingerSwipe,
+        );
+        assert_eq!(interrupted.len(), 1);
+        assert_eq!(interrupted[0].kind, PointerDeviceKind::Trackpad);
+        assert_eq!(interrupted[0].change, ReportedChange::PanZoomEnd);
     }
 }
