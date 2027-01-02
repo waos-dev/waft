@@ -1,6 +1,6 @@
 //! Android: the `.apk` Gradle would produce, assembled from a cargo library.
 //!
-//! No Gradle project and no Java of the app's own. The Java is Waft's eight classes (under
+//! No Gradle project and no Java of the app's own. The Java is Waft's nine classes (under
 //! `android/rs/waft/` in this crate). The activity, `rs.waft.WaftActivity`, is the platform's
 //! `NativeActivity`, which loads the app's shared library and calls into Waft's host in it, with the
 //! results of the activities the app starts, the intents that reach it while it runs and the
@@ -13,7 +13,8 @@
 //! when its alarm goes off, whether or not the app runs. The text input, `rs.waft.WaftTextInput`,
 //! is the view the activity adds for the system's keyboards to edit text through. The window
 //! insets listener, `rs.waft.WaftWindowInsets`, tells the app what the system's bars and the
-//! keyboard cover of its window. The shortcuts, `rs.waft.WaftShortcuts`, make and read the app's
+//! keyboard cover of its window. The frame callback, `rs.waft.WaftVsync`, tells the app each
+//! refresh of the display. The shortcuts, `rs.waft.WaftShortcuts`, make and read the app's
 //! shortcuts on the home screen and its icon's menu. So the package is that library, the classes compiled to
 //! `classes.dex`, a manifest, and icons, put together with the SDK's own tools: `javac` and `d8`
 //! compile the classes, `aapt2` links the manifest and resources (`packaging.rs`, `manifest.rs`,

@@ -1,6 +1,6 @@
 //! What wakes the app's loop from any thread: the framework asking for a frame or a wake, a wait
-//! on the display's refresh, and Android's main thread setting down what an activity was told, what
-//! a keyboard typed, the insets it applied to a window or an intent that arrived.
+//! on the display's refresh, and Android's main thread setting down a refresh, what an activity was
+//! told, what a keyboard typed, the insets it applied to a window or an intent that arrived.
 //!
 //! The loop is the app's thread's (`app_thread.rs`), one for the process, so there is one waker,
 //! its looper's, however many activities set things down for it: a later editor must not give an

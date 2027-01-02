@@ -60,6 +60,8 @@ mod document_tree;
 mod editor_info;
 #[cfg(target_os = "android")]
 mod file_dialogs;
+#[cfg(any(target_os = "android", test))]
+mod frame_callback;
 #[cfg(target_os = "android")]
 mod frame_fence;
 #[cfg(any(target_os = "android", test))]
