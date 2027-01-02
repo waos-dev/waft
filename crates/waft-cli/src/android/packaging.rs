@@ -15,7 +15,7 @@ use super::sdk::{Java, Sdk};
 use crate::tools;
 
 /// The Java classes every app's package compiles, by their paths under the sources' root.
-const JAVA_SOURCES: [(&str, &str); 8] = [
+const JAVA_SOURCES: [(&str, &str); 9] = [
     (
         "rs/waft/WaftActivity.java",
         include_str!("../../android/rs/waft/WaftActivity.java"),
@@ -43,6 +43,10 @@ const JAVA_SOURCES: [(&str, &str); 8] = [
     (
         "rs/waft/WaftWindowInsets.java",
         include_str!("../../android/rs/waft/WaftWindowInsets.java"),
+    ),
+    (
+        "rs/waft/WaftVsync.java",
+        include_str!("../../android/rs/waft/WaftVsync.java"),
     ),
     (
         "rs/waft/WaftShortcuts.java",
@@ -236,4 +240,23 @@ pub(super) fn add_to_package(apk: &Path, entries: &[(String, PathBuf)]) -> Resul
     }
     writer.finish()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Waft's host does without a class the package lacks, so one left out fails nowhere else.
+    #[test]
+    fn every_java_source_of_wafts_is_packaged() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("android");
+        let mut written = files_with_extension(&root, "java").unwrap();
+        let mut packaged: Vec<_> = JAVA_SOURCES
+            .iter()
+            .map(|(path, _)| root.join(path))
+            .collect();
+        written.sort();
+        packaged.sort();
+        assert_eq!(packaged, written);
+    }
 }

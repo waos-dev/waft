@@ -17,16 +17,14 @@
 //! app's lifecycle state follows its activities' (`lifecycle.rs`).
 //!
 //! At a refresh the input waiting is read before the frame is decided and drawn, as Android's
-//! `Choreographer.doFrame` runs its input callbacks before its animation and traversal ones. The
-//! input queues and the display's signal are both on the app's looper, which fixes no order
-//! between them within a poll, and a touch read after the frame it arrived for shows a refresh
-//! late.
+//! `Choreographer.doFrame` runs its input callbacks before its animation and traversal ones. A
+//! refresh is told once its touches are in the input queues (`vsync.rs`), which may be after this
+//! pass read them, and a touch read after the frame it arrived for shows a refresh late.
 //!
 //! The framework is never called from inside a looper callback. A refresh and a wake asked
 //! for from another thread both only set something down and wake the looper, so every call
 //! into the framework happens here, between polls, where nothing else is borrowed.
 
-use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -114,7 +112,6 @@ impl AndroidEmbedder {
             client: None,
             start: Some(Box::new(start)),
             vsync: None,
-            refreshed: Rc::new(Cell::new(None)),
             idle_ticks: 0,
             lifecycle: ActivitiesLifecycle::default(),
             reported_state: AppLifecycleState::Detached,
@@ -172,9 +169,6 @@ struct Host<C> {
     start: Option<Box<dyn FnOnce(PlatformRef) -> C>>,
     /// The display's signal, while a view has a window.
     vsync: Option<Vsync>,
-    /// When the vsync of the refresh not yet served occurred: set by the refresh callback, read
-    /// by the loop, as the framework is never called from inside a looper callback.
-    refreshed: Rc<Cell<Option<Instant>>>,
     idle_ticks: u8,
     /// Opens what the intents that reach the app ask to open (`open_requests.rs`).
     open_requests: OpenRequests,
@@ -214,7 +208,8 @@ impl<C: EmbedderClient> Host<C> {
     /// app's copy on the clipboard and that of a view's renderer, and not at all while it has work
     /// of its own.
     fn timeout(&self) -> Option<Duration> {
-        if self.refreshed.get().is_some() || self.platform.wakes.wake_now_requested() {
+        let refreshed = self.vsync.as_ref().is_some_and(Vsync::has_refreshed);
+        if refreshed || self.platform.wakes.wake_now_requested() {
             return Some(Duration::ZERO);
         }
         let due = [
@@ -364,7 +359,7 @@ impl<C: EmbedderClient> Host<C> {
         let Some(view) = self.views.get(id) else {
             return;
         };
-        view.window_arrived(window.clone());
+        view.window_arrived(window);
         view.refresh_gesture_settings();
         view.refresh_scroll_factors();
         self.sync_configuration(&view);
@@ -386,7 +381,7 @@ impl<C: EmbedderClient> Host<C> {
         if let Some(activity) = view.activity() {
             crate::refresh::follow_the_display(&activity);
         }
-        self.start_vsync(&window);
+        self.start_vsync();
     }
 
     /// The system took the window of the view numbered `id` away, which minimizes its task; the
@@ -407,12 +402,10 @@ impl<C: EmbedderClient> Host<C> {
     }
 
     /// Starts the display's signal, unless a view's window already started it.
-    fn start_vsync(&mut self, window: &NativeWindow) {
-        if self.vsync.is_some() {
-            return;
+    fn start_vsync(&mut self) {
+        if self.vsync.is_none() {
+            self.vsync = Vsync::start(&self.application);
         }
-        let refreshed = Rc::clone(&self.refreshed);
-        self.vsync = Vsync::start(window, Box::new(move |vsync| refreshed.set(Some(vsync))));
     }
 
     /// The screen the app was last told it is on, once the system has described it.
@@ -812,7 +805,7 @@ impl<C: EmbedderClient> Host<C> {
     /// or a producer waits on a refresh; the signal is started again by the next request or wait
     /// after a refresh paused it.
     fn pace(&mut self) {
-        if let Some(vsync) = self.refreshed.take() {
+        if let Some(vsync) = self.vsync.as_ref().and_then(Vsync::take_refresh) {
             self.refresh(vsync);
         }
         let wanted = self.views.any_frame_due() || self.platform.vsync_waits.any();

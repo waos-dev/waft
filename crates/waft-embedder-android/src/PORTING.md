@@ -19,8 +19,14 @@ Host implementation. Flutter analogue: the engine's Android embedder under
   Affect: the app's state, a scrolled list or a typed text, stays through "Don't keep activities"; an activity brought back after its process died starts a new view, as the saved value is another process's.
 
 - Change: at each refresh of the display the input waiting in the views' queues is read before the frame is decided and drawn.
-  Reason: platform — the input queues and the choreographer are both on the app's looper, which fixes no order between them within a poll, where Android's `Choreographer.doFrame` runs its input callbacks before its frame.
+  Reason: platform — the input and the refresh reach the app's loop from Android's main thread, and a pass may have read the queues before either came, where Android's `Choreographer.doFrame` runs its input callbacks before its frame.
   Affect: a touch that arrived before a refresh moves that refresh's frame, not the next one.
+
+## vsync.rs → the Android embedder's `VsyncWaiterAndroid` and `VsyncWaiter.java`
+
+- Change: the display's refresh is heard from the main thread's `Choreographer`, by Waft's frame callback `rs.waft.WaftVsync`, on every release, where Flutter's engine hears it so only without `AChoreographer` and otherwise by that on its UI thread; in a package without the class it is heard by `AChoreographer` on the app's thread.
+  Reason: platform — Android hands a touch's moves to the app's input queue once a refresh from the main thread's choreographer, before its frame callbacks, and the app runs on another thread, whose own choreographer fires beside them.
+  Affect: the refresh arrives after that frame's resampled touches have been queued (removing the cross-thread race where frames could stand still and later jump twice); the app's frames wait for a main thread that is held up.
 
 ## lifecycle.rs → the Android embedder's `LifecycleChannel` and `FlutterActivityAndFragmentDelegate`
 

@@ -16,6 +16,7 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use ndk::looper::{FdEvent, ThreadLooper};
@@ -28,6 +29,13 @@ type Work = Box<dyn FnOnce() + Send>;
 static WORK: Mutex<Vec<Work>> = Mutex::new(Vec::new());
 /// The signal the main thread's looper polls, once it serves the work.
 static SIGNAL: OnceLock<File> = OnceLock::new();
+/// Whether the main thread's looper actually accepted the signal descriptor.
+static SERVED: AtomicBool = AtomicBool::new(false);
+
+/// Whether Android's main thread is serving work posted through [`run_on_main_thread`].
+pub(crate) fn is_served() -> bool {
+    SERVED.load(Ordering::Acquire)
+}
 
 /// Has the calling thread, Android's main thread, run the work asked for from now on, from its
 /// looper. The first call does it; later ones do nothing.
@@ -40,7 +48,9 @@ pub(crate) fn serve_here() {
                 run_work();
                 true
             });
-        if added.is_err() {
+        if added.is_ok() {
+            SERVED.store(true, Ordering::Release);
+        } else {
             warn_to_log!("waft: Android's main thread will run no work of the app's");
         }
         signal

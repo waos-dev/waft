@@ -2,17 +2,17 @@
 //!
 //! The process's first activity starts the thread (`native_activity.rs`), and it runs for the rest
 //! of the process, whichever activities Android makes and destroys meanwhile: it has a looper of
-//! its own, which every activity's input queue and the display's signal are attached to, and runs
-//! the app's entry, `android_main`, once. Android calls activities on its main thread alone, and
-//! android-activity, which Waft's host was built on before, started a thread for each activity
+//! its own, which every activity's input queue is attached to and the display's refresh wakes, and
+//! runs the app's entry, `android_main`, once. Android calls activities on its main thread alone,
+//! and android-activity, which Waft's host was built on before, started a thread for each activity
 //! and ran the app on it, so the app ended with its activity; here no thread stands for an
 //! activity.
 //!
 //! The invariants a later editor will break: the entry runs once a process, on this thread, and
-//! everything of the framework's, the client, the views, the device and the display's signal, is
-//! this thread's (`frame_fence.rs` requires every submission on the device's queue from one
-//! thread). A panic here ends the process, as one in `main` does, rather than leaving activities
-//! whose events nothing takes.
+//! everything of the framework's, the client, the views and the device, is this thread's
+//! (`frame_fence.rs` requires every submission on the device's queue from one thread). A panic here
+//! ends the process, as one in `main` does, rather than leaving activities whose events nothing
+//! takes.
 
 // The app's entry is a symbol the app's library defines, whose signature the compiler cannot check
 // across it, and the activity hands its folder as a C string; that is the `unsafe` here.
